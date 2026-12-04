@@ -606,9 +606,14 @@ int main() {
             std::cerr << "FAILED: could not clean up test directory: " << error.message() << '\n';
             return 1;
         }
-                if (!checkReplaceFile(directory.path() / "replace")) {
+        if (!checkReplaceFile(directory.path() / "replace")) {
             return 1;
         }
+
+        if (!directory.cleanup(error)) {
+            std::cerr << "FAILED: could not clean up test directory: " << error.message() << '\n';
+            return 1;
++        }
 
     } catch (const fs::filesystem_error& error) {
         std::cerr << "FAILED: " << error.what() << '\n';
