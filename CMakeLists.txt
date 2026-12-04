@@ -10,7 +10,9 @@ target_sources(minigit_paths PRIVATE
     src/ReadIndex.cpp
     src/MiniGitManager.cpp
     src/FileSystemPaths.cpp
-    src/CommandLineApp.cpp)
+    src/CommandLineApp.cpp
+    src/IndexTable.cpp
+)
 target_include_directories(minigit_paths PUBLIC include)
 
 add_executable(minigit src/main.cpp)
@@ -75,6 +77,9 @@ if(BUILD_TESTING)
             "-DTEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/MinigitInitIntegration.cmake"
     )
+    add_executable(index_table_tests tests/IndexTableTests.cpp)
+    target_link_libraries(index_table_tests PRIVATE minigit_paths)
+    add_test(NAME index_table_tests COMMAND index_table_tests)
 
     set_tests_properties(minigit_init_integration PROPERTIES TIMEOUT 60)
 endif()
