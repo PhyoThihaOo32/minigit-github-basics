@@ -7,7 +7,9 @@
 #include <iterator>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
+
 
 namespace {
 
@@ -25,6 +27,185 @@ bool readFixture(const std::filesystem::path& path, std::string& contents) {
     }
     contents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     return !input.bad();
+}
+
+// FS-7: replaceFile must throw for invalid input and leave every fixture unchanged.
+template <typename Action>
+bool expectReplaceFailure(const char* label, Action action,
+                          const std::vector<std::pair<std::filesystem::path, std::string>>& unchanged) {
+    bool threw = false;
+    try {
+        action();
+    } catch (const std::filesystem::filesystem_error&) {
+        threw = true;
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    if (!threw) {
+        std::cerr << "FAILED: replaceFile should reject " << label << '\n';
+        return false;
+    }
+    for (const auto& [path, expected] : unchanged) {
+        std::string actual;
+        if (!readFixture(path, actual) || actual != expected) {
+            std::cerr << "FAILED: replaceFile changed " << path << " while rejecting " << label << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+bool checkReplaceFile(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    const minigit::FileSystem fileSystem;
+    std::string contents;
+
+    // New nested destination: parents are created and bytes match exactly.
+    const auto source = root / "work" / "docs" / "notes.txt";
+    const std::string crlfBytes = "line one\r\nline two\nline three\r\n\r\n";
+    const auto nestedTarget = root / "stage" / "docs" / "notes.txt";
+    if (!writeFixture(source, crlfBytes)) {
+        std::cerr << "FAILED: could not create replaceFile source\n";
+        return false;
+    }
+    fileSystem.replaceFile(source, nestedTarget);
+    if (!readFixture(nestedTarget, contents) || contents != crlfBytes) {
+        std::cerr << "FAILED: replaceFile should create parents and copy exact CR/LF bytes\n";
+        return false;
+    }
+    if (!readFixture(source, contents) || contents != crlfBytes) {
+        std::cerr << "FAILED: replaceFile should leave the source unchanged\n";
+        return false;
+    }
+
+    // Repeat add of the same bytes still succeeds.
+    fileSystem.replaceFile(source, nestedTarget);
+    if (!readFixture(nestedTarget, contents) || contents != crlfBytes) {
+        std::cerr << "FAILED: repeat replaceFile should keep exact bytes\n";
+        return false;
+    }
+
+    // Existing longer target replaced by a shorter file.
+    const auto shortSource = root / "work" / "short.txt";
+    const auto longTarget = root / "stage" / "short.txt";
+    if (!writeFixture(shortSource, "new") || !writeFixture(longTarget, "a much longer old staged copy\n")) {
+        std::cerr << "FAILED: could not create shorter-replacement fixtures\n";
+        return false;
+    }
+    fileSystem.replaceFile(shortSource, longTarget);
+    if (!readFixture(longTarget, contents) || contents != "new") {
+        std::cerr << "FAILED: replaceFile should replace a longer target with shorter bytes\n";
+        return false;
+    }
+
+    // Empty source replaces existing bytes with an empty file.
+    const auto emptySource = root / "work" / "empty.txt";
+    const auto emptyTarget = root / "stage" / "empty.txt";
+    if (!writeFixture(emptySource, "") || !writeFixture(emptyTarget, "old bytes")) {
+        std::cerr << "FAILED: could not create empty-source fixtures\n";
+        return false;
+    }
+    fileSystem.replaceFile(emptySource, emptyTarget);
+    if (!readFixture(emptyTarget, contents) || !contents.empty()) {
+        std::cerr << "FAILED: replaceFile should copy an empty source exactly\n";
+        return false;
+    }
+
+    const auto sentinel = root / "stage" / "sentinel.txt";
+    if (!writeFixture(sentinel, "keep me")) {
+        std::cerr << "FAILED: could not create sentinel\n";
+        return false;
+    }
+
+    // Missing source: no target or parent is created.
+    const auto missingSource = root / "work" / "missing.txt";
+    const auto missingTarget = root / "stage" / "missing-dir" / "missing.txt";
+    if (!expectReplaceFailure("a missing source",
+                              [&] { fileSystem.replaceFile(missingSource, missingTarget); },
+                              {{sentinel, "keep me"}, {source, crlfBytes}})) {
+        return false;
+    }
+    if (fs::exists(missingTarget.parent_path())) {
+        std::cerr << "FAILED: replaceFile created parents for a missing source\n";
+        return false;
+    }
+
+    // Directory source.
+    const auto directorySource = root / "work" / "docs";
+    const auto directorySourceTarget = root / "stage" / "dir-source" / "docs";
+    if (!expectReplaceFailure("a directory source",
+                              [&] { fileSystem.replaceFile(directorySource, directorySourceTarget); },
+                              {{sentinel, "keep me"}, {source, crlfBytes}})) {
+        return false;
+    }
+    if (fs::exists(directorySourceTarget.parent_path())) {
+        std::cerr << "FAILED: replaceFile created parents for a directory source\n";
+        return false;
+    }
+
+    // Directory target containing a sentinel.
+    const auto directoryTarget = root / "stage" / "folder";
+    const auto folderSentinel = directoryTarget / "inside.txt";
+    if (!writeFixture(folderSentinel, "inside")) {
+        std::cerr << "FAILED: could not create directory-target fixture\n";
+        return false;
+    }
+    if (!expectReplaceFailure("a directory target",
+                              [&] { fileSystem.replaceFile(source, directoryTarget); },
+                              {{folderSentinel, "inside"}, {source, crlfBytes}})
+        || !fs::is_directory(directoryTarget)) {
+        return false;
+    }
+
+    // Same file, through the identical path and an equivalent spelling.
+    const auto equivalentSpelling = root / "work" / "docs" / ".." / "docs" / "notes.txt";
+    if (!expectReplaceFailure("the same file", [&] { fileSystem.replaceFile(source, source); },
+                              {{source, crlfBytes}})
+        || !expectReplaceFailure("an equivalent file",
+                                 [&] { fileSystem.replaceFile(source, equivalentSpelling); },
+                                 {{source, crlfBytes}})) {
+        return false;
+    }
+
+    // Unusable parent: a regular file where a directory is needed.
+    const auto blocker = root / "stage" / "blocker";
+    const auto blockedTarget = blocker / "notes.txt";
+    if (!writeFixture(blocker, "i am a file")) {
+        std::cerr << "FAILED: could not create blocking file\n";
+        return false;
+    }
+    if (!expectReplaceFailure("an unusable parent",
+                              [&] { fileSystem.replaceFile(source, blockedTarget); },
+                              {{blocker, "i am a file"}, {sentinel, "keep me"}, {source, crlfBytes}})) {
+        return false;
+    }
+
+    // Symbolic links on either side, where the platform allows creating them.
+    const auto linkSource = root / "work" / "link-source.txt";
+    const auto linkTarget = root / "stage" / "link-target.txt";
+    std::error_code linkError;
+    fs::create_symlink(source, linkSource, linkError);
+    if (!linkError) {
+        fs::create_symlink(sentinel, linkTarget, linkError);
+    }
+    if (linkError) {
+        std::cout << "SKIPPED: replaceFile symlink checks (symlinks unavailable: "
+                  << linkError.message() << ")\n";
+    } else {
+        const auto plainTarget = root / "stage" / "from-link.txt";
+        if (!expectReplaceFailure("a symlink source",
+                                  [&] { fileSystem.replaceFile(linkSource, plainTarget); },
+                                  {{source, crlfBytes}})
+            || fs::exists(plainTarget)
+            || !expectReplaceFailure("a symlink target",
+                                     [&] { fileSystem.replaceFile(shortSource, linkTarget); },
+                                     {{sentinel, "keep me"}, {shortSource, "new"}})
+            || !fs::is_symlink(fs::symlink_status(linkTarget))) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool checkInspectionAndStage(const std::filesystem::path& root) {
@@ -418,6 +599,10 @@ int main() {
         }
 
         if (!checkInspectionAndStage(directory.path() / "inspection")) {
+            return 1;
+        }
+
+        if (!checkReplaceFile(directory.path() / "replace")) {
             return 1;
         }
 
