@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <system_error>
+#include <stdexcept>
 
 
 namespace minigit {
@@ -82,6 +83,79 @@ namespace minigit {
     void FileSystem::copy(const std::filesystem::path& source,const std::filesystem::path& target) const
     {
         std::filesystem::copy_file(source, target);
+    }
+    // FS-7: Validate both ends first, then create parents and copy exact bytes.
+    void FileSystem::replaceFile(const std::filesystem::path& source,
+                                 const std::filesystem::path& target) const
+    {
+        namespace fs = std::filesystem;
+        std::error_code error;
+
+        if (source.empty() || target.empty()) {
+            throw std::runtime_error("replaceFile: source and target paths must not be empty");
+        }
+
+        // Source must be an existing ordinary file, not a link.
+        const auto sourceStatus = fs::symlink_status(source, error);
+        if (error && sourceStatus.type() != fs::file_type::not_found) {
+            throw fs::filesystem_error("replaceFile: could not inspect source", source, error);
+        }
+        error.clear();
+        if (!fs::exists(sourceStatus)) {
+            throw fs::filesystem_error("replaceFile: source does not exist", source,
+                                       std::make_error_code(std::errc::no_such_file_or_directory));
+        }
+        if (fs::is_symlink(sourceStatus)) {
+            throw std::runtime_error("replaceFile: source is a symbolic link: '" + source.string() + "'");
+        }
+        if (!fs::is_regular_file(sourceStatus)) {
+            throw std::runtime_error("replaceFile: source is not a regular file: '" + source.string() + "'");
+        }
+
+        // Target may be absent or an ordinary file. "Not a directory" means a
+        // parent component is a file; let parent creation report that below.
+        const auto targetStatus = fs::symlink_status(target, error);
+        const bool targetUnreachable = error == std::errc::not_a_directory;
+        if (error && !targetUnreachable && targetStatus.type() != fs::file_type::not_found) {
+            throw fs::filesystem_error("replaceFile: could not inspect target", target, error);
+        }
+        error.clear();
+        const bool targetExists = !targetUnreachable && fs::exists(targetStatus);
+        if (targetExists) {
+            if (fs::is_symlink(targetStatus)) {
+                throw std::runtime_error("replaceFile: target is a symbolic link: '" + target.string() + "'");
+            }
+            if (fs::is_directory(targetStatus)) {
+                throw std::runtime_error("replaceFile: target is a directory: '" + target.string() + "'");
+            }
+            if (!fs::is_regular_file(targetStatus)) {
+                throw std::runtime_error("replaceFile: target is not a regular file: '" + target.string() + "'");
+            }
+            const bool same = fs::equivalent(source, target, error);
+            if (error) {
+                throw fs::filesystem_error("replaceFile: could not compare source and target",
+                                           source, target, error);
+            }
+            if (same) {
+                throw std::runtime_error("replaceFile: source and target are the same file: '"
+                                         + source.string() + "'");
+            }
+        }
+
+        // Only now create missing parents.
+        const fs::path parent = target.parent_path();
+        if (!parent.empty()) {
+            fs::create_directories(parent, error);
+            if (error) {
+                throw fs::filesystem_error("replaceFile: could not create target directory", parent, error);
+            }
+        }
+
+        // copy_file copies bytes unchanged (no line-ending conversion).
+        fs::copy_file(source, target, fs::copy_options::overwrite_existing, error);
+        if (error) {
+            throw fs::filesystem_error("replaceFile: could not copy file", source, target, error);
+        }
     }
 
     // Replace HEAD after the new ID has been written successfully.
