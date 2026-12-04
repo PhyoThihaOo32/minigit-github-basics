@@ -1,13 +1,12 @@
 #include "IndexTable.hpp"
 #include "RepositoryPaths.hpp"
 #include "FileSystem.hpp"
-
+#include "TestDirectory.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
 #include <stdexcept>
-#include <chrono>
 #include <iterator>
 
 namespace fs = std::filesystem;
@@ -15,17 +14,19 @@ using namespace minigit;
 
 int main()
 {
-    // Create a unique temporary folder for this test run.
-    auto number = std::chrono::steady_clock::now().time_since_epoch().count();
+    // Create a temporary folder using the team's helper.
+    TestDirectory testDir;
+    std::error_code error;
 
-    fs::path folder = fs::temp_directory_path() /
-                      ("index_table_tests_" + std::to_string(number));
-
-    if (!fs::create_directory(folder))
+    if (!testDir.create(fs::temp_directory_path(),
+                        "index_table_tests", error))
     {
-        std::cerr << "Could not create test folder\n";
+        std::cerr << "Could not create test folder: "
+                << error.message() << "\n";
         return 1;
     }
+
+    fs::path folder = testDir.path();
 
     try
     {
@@ -97,15 +98,18 @@ int main()
 
             std::cout << "Test 3 passed\n";
         }
+        if (!testDir.cleanup(error))
+        {
+            std::cerr << "Cleanup failed: " << error.message() << "\n";
+            return 1;
+        }
 
-        fs::remove_all(folder);
         std::cout << "All IndexTable tests passed\n";
         return 0;
     }
     catch (const std::exception& e)
     {
         std::cerr << e.what() << "\n";
-        fs::remove_all(folder);
         return 1;
     }
 }
