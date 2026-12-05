@@ -1,6 +1,7 @@
 #include "FileSystem.hpp"
 #include "TextReader.hpp"
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <system_error>
 #include <stdexcept>
@@ -158,11 +159,24 @@ namespace minigit {
             }
         }
 
+        // The scratch directory must not match the target even on case-insensitive
+        // filesystems (for example, ".minigit-replace-0" vs ".MINIGIT-REPLACE-0").
+        const auto sameNameIgnoringCase = [](const fs::path& a, const fs::path& b) {
+            const std::string left = a.filename().string();
+            const std::string right = b.filename().string();
+            return left.size() == right.size()
+                && std::equal(left.begin(), left.end(), right.begin(),
+                              [](unsigned char x, unsigned char y) {
+                                  return std::tolower(x) == std::tolower(y);
+                              });
+        };
+
         fs::path scratch;
         bool scratchCreated = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
             scratch = parent / (".minigit-replace-" + std::to_string(attempt));
-            if (scratch.lexically_normal() == target.lexically_normal()) {
+            if (scratch.lexically_normal() == target.lexically_normal()
+                || sameNameIgnoringCase(scratch, target)) {
                 continue;
             }
             error.clear();
