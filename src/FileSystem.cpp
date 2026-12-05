@@ -91,8 +91,7 @@ namespace minigit {
         std::filesystem::copy_file(source, target);
     }
     // FS-7: Validate both ends, then atomically replace the target with exact source bytes.
-    void FileSystem::replaceFile(const std::filesystem::path& source,
-                                 const std::filesystem::path& target) const
+    ReplaceResult FileSystem::replaceFile(const std::filesystem::path& source, const std::filesystem::path& target) const
     {
         namespace fs = std::filesystem;
         std::error_code error;
@@ -163,6 +162,9 @@ namespace minigit {
         bool scratchCreated = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
             scratch = parent / (".minigit-replace-" + std::to_string(attempt));
+            if (scratch.lexically_normal() == target.lexically_normal()) {
+                continue;
+            }
             error.clear();
             if (fs::create_directory(scratch, error)) {
                 scratchCreated = true;
@@ -208,11 +210,14 @@ namespace minigit {
                                        replacement, target, error);
         }
 
+    ReplaceResult result;
         fs::remove(scratch, error);
         if (error) {
-            throw fs::filesystem_error("replaceFile: could not remove temporary directory",
-                                       scratch, error);
+            result.cleanupOk = false;
+            result.cleanupError = "could not remove temporary directory '"
+                                  + scratch.string() + "': " + error.message();
         }
+        return result;
     }
 
     // Replace HEAD after the new ID has been written successfully.

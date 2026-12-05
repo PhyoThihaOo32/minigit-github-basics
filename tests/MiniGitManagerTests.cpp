@@ -348,6 +348,12 @@ bool checkAddFailures(const fs::path& root)
         return fs::remove(paths.indexFile(), error) && !error
             && fs::create_directory(paths.indexFile());
     };
+        const auto emptyIndexEntrySetup = [](const fs::path& projectRoot,
+                                         const RepositoryPaths& paths,
+                                         const FileSystem& fileSystem) {
+        return fileSystem.writeTextFile(paths.indexFile(), "a.txt\n\nb.txt\n").ok
+            && fileSystem.writeTextFile(projectRoot / "file.txt", "new bytes").ok;
+    };
     const auto lineBreakSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
         return true;
     };
@@ -362,8 +368,34 @@ bool checkAddFailures(const fs::path& root)
                              absoluteSetup) && passed;
     passed = checkAddFailure(root, "metadata-path", ".minigit/HEAD", metadataSetup) && passed;
     passed = checkAddFailure(root, "unreadable-index", "file.txt", unreadableIndexSetup) && passed;
+    passed = checkAddFailure(root, "empty-index-entry", "file.txt", emptyIndexEntrySetup) && passed;
     passed = checkAddFailure(root, "line-break", "bad\nname.txt", lineBreakSetup) && passed;
     return passed;
+}
+// Regression: a staged name equal to the first scratch name must not collide.
+bool checkAddScratchNamedFile(const fs::path& root)
+{
+    const minigit::FileSystem fileSystem;
+    const auto projectRoot = root / "add-scratch-name";
+    const minigit::RepositoryPaths paths(projectRoot);
+    minigit::MiniGitManager manager(paths, fileSystem);
+    {
+        CoutCapture capture;
+        manager.init();
+    }
+    const std::string name = ".minigit-replace-0";
+    if (!check(fileSystem.writeTextFile(projectRoot / name, "scratch-named bytes").ok,
+               "could not create scratch-named fixture"))
+    {
+        return false;
+    }
+    std::string message;
+    return check(!addThrows(manager, name, message),
+                 "adding .minigit-replace-0 to an empty stage must succeed: " + message)
+        && check(fileHas(paths.stageFile(name), "scratch-named bytes"),
+                 "the scratch-named file must be staged as a regular file")
+        && check(fileHas(paths.indexFile(), name + "\n"),
+                 "the index must list the scratch-named file");
 }
 
 bool checkFreshInit(const fs::path& root)
@@ -658,6 +690,7 @@ int main()
         passed = checkDamagedRepositories(root) && passed;
         passed = checkAddedFiles(root) && passed;
         passed = checkAddFailures(root) && passed;
+        passed = checkAddScratchNamedFile(root) && passed;
     }
     catch (const std::exception& failure)
     {

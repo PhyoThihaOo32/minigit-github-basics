@@ -192,9 +192,8 @@ void MiniGitManager::add(const std::string& argument)
     validateStageTarget(fileSystem_, metadataRoot / "stage", relative);
 
     IndexTable index(paths_, fileSystem_);
-    (void)index.readIndex();
 
-    fileSystem_.replaceFile(paths_.projectRoot() / relative, paths_.stageFile(path));
+    const auto replaceResult = fileSystem_.replaceFile(paths_.projectRoot() / relative, paths_.stageFile(path));
     try
     {
         index.addPath(path);
@@ -204,7 +203,11 @@ void MiniGitManager::add(const std::string& argument)
         throw std::runtime_error("file was staged successfully, but the index update failed "
                                  "and may be incomplete: " + std::string(failure.what()));
     }
-
+        if (!replaceResult.cleanupOk)
+    {
+        std::cerr << "Warning: " << path << " was staged and indexed, but "
+                  << replaceResult.cleanupError << '\n';
+    }
     std::cout << "Added " << path << '\n';
 }
 
@@ -241,8 +244,14 @@ void MiniGitManager::validateRepository() const
 
     const std::string headText = readMetadata(paths_.headFile());
     const std::string head = withoutFinalLineEnding(headText);
-    (void)readMetadata(paths_.indexFile()); // must be a regular, readable file
-
+    (void)readMetadata(paths_.indexFile());
+    for (const auto& entry : IndexTable(paths_, fileSystem_).readIndex())
+    {
+        if (entry.empty() || entry.find_first_of("\r\n") != std::string::npos)
+        {
+            throw damaged(paths_.indexFile(), "contains an invalid entry");
+        }
+    }
     const fs::path nextIdFile = metadataRoot / "next-id.txt";
     const std::string nextId = withoutFinalLineEnding(readMetadata(nextIdFile));
 
