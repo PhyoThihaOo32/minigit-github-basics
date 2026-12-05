@@ -5,12 +5,109 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <stdexcept>
-#include <iterator>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace minigit;
+
+namespace
+{
+
+std::string readBytes(const fs::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+    {
+        throw std::runtime_error("Could not open fixture for reading: " + path.string());
+    }
+    return std::string(std::istreambuf_iterator<char>(input),
+                       std::istreambuf_iterator<char>());
+}
+
+void writeBytes(const fs::path& path, const std::string& contents)
+{
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    output.close();
+    if (!output)
+    {
+        throw std::runtime_error("Could not write fixture: " + path.string());
+    }
+}
+
+void checkReadResult(const fs::path& projectRoot,
+                     const std::string& contents,
+                     const std::vector<std::string>& expected,
+                     const std::string& label)
+{
+    FileSystem fileSystem;
+    const RepositoryPaths paths(projectRoot);
+    fs::create_directories(paths.metadataRoot());
+    writeBytes(paths.indexFile(), contents);
+    const auto neighboringFile = paths.metadataRoot() / "neighbor.txt";
+    writeBytes(neighboringFile, "neighbor bytes\r\nkeep exactly these bytes");
+    const std::string originalIndex = readBytes(paths.indexFile());
+    const std::string originalNeighbor = readBytes(neighboringFile);
+
+    const IndexTable table(paths, fileSystem);
+    const auto entries = table.readIndex();
+    if (entries != expected)
+    {
+        throw std::runtime_error(label + ": entries differ from the stored lines");
+    }
+    if (readBytes(paths.indexFile()) != originalIndex)
+    {
+        throw std::runtime_error(label + ": index bytes changed during reading");
+    }
+    if (readBytes(neighboringFile) != originalNeighbor)
+    {
+        throw std::runtime_error(label + ": neighboring repository file changed");
+    }
+}
+
+void checkReadFailure(const fs::path& projectRoot, bool directoryAtIndex)
+{
+    FileSystem fileSystem;
+    const RepositoryPaths paths(projectRoot);
+    fs::create_directories(paths.metadataRoot());
+    const auto neighboringFile = paths.metadataRoot() / "neighbor.txt";
+    writeBytes(neighboringFile, "preserve neighbor\n");
+
+    if (directoryAtIndex)
+    {
+        fs::create_directory(paths.indexFile());
+    }
+
+    const IndexTable table(paths, fileSystem);
+    try
+    {
+        (void)table.readIndex();
+        throw std::runtime_error("readIndex should fail for a missing or directory index");
+    }
+    catch (const std::runtime_error& failure)
+    {
+        const std::string message = failure.what();
+        if (message.find("index.txt") == std::string::npos)
+        {
+            throw std::runtime_error(
+                "readIndex failure should identify index.txt: " + message);
+        }
+    }
+
+    if (fs::exists(paths.indexFile()) != directoryAtIndex)
+    {
+        throw std::runtime_error("readIndex created or removed the index path on failure");
+    }
+    if (readBytes(neighboringFile) != "preserve neighbor\n")
+    {
+        throw std::runtime_error("neighboring repository file changed on read failure");
+    }
+}
+
+} // namespace
 
 int main()
 {
@@ -98,6 +195,32 @@ int main()
 
             std::cout << "Test 3 passed\n";
         }
+        // IT-2: return complete entries exactly as stored, without sorting or
+        // deduplication, and preserve repository data while reading.
+        const fs::path readerProject = folder / "reader-project";
+        fs::create_directory(readerProject);
+        checkReadResult(readerProject, "", {}, "empty index");
+        checkReadResult(readerProject,
+                        "src/main.cpp\nREADME.md\ndocs/notes.txt\n",
+                        {"src/main.cpp", "README.md", "docs/notes.txt"},
+                        "populated nested index");
+        checkReadResult(readerProject,
+                        "zeta.txt\nalpha.txt\nzeta.txt\ndocs/notes.txt\n",
+                        {"zeta.txt", "alpha.txt", "zeta.txt", "docs/notes.txt"},
+                        "unsorted duplicate index");
+        checkReadResult(readerProject,
+                        "docs/notes.txt\r\nREADME.md\r\n",
+                        {"docs/notes.txt", "README.md"},
+                        "CRLF index");
+
+        const fs::path missingProject = folder / "missing-index-project";
+        fs::create_directory(missingProject);
+        checkReadFailure(missingProject, false);
+
+        const fs::path directoryProject = folder / "directory-index-project";
+        fs::create_directory(directoryProject);
+        checkReadFailure(directoryProject, true);
+
         if (!testDir.cleanup(error))
         {
             std::cerr << "Cleanup failed: " << error.message() << "\n";
