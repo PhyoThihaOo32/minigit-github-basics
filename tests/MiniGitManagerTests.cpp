@@ -229,6 +229,15 @@ bool checkAddedFiles(const fs::path& root)
         return false;
     }
 
+    const auto linkedStageFile = projectRoot / "linked-stage.txt";
+    std::error_code linkError;
+    fs::create_hard_link(paths.stageFile("zeta.txt"), linkedStageFile, linkError);
+    if (!check(!linkError, "could not create staged-file hard-link fixture: "
+                               + linkError.message()))
+    {
+        return false;
+    }
+
     if (!check(fileSystem.writeTextFile(workingFile, "changed bytes").ok,
                "could not update add fixture"))
     {
@@ -240,6 +249,8 @@ bool checkAddedFiles(const fs::path& root)
     }
     if (!check(fileHas(paths.stageFile("zeta.txt"), "changed bytes"),
                "adding a changed file must replace the staged bytes")
+        || !check(fileHas(linkedStageFile, "first bytes"),
+                  "replacing staged bytes must not modify another hard link")
         || !check(fileHas(paths.indexFile(), "zeta.txt\n"),
                   "adding a changed file must keep one index entry"))
     {

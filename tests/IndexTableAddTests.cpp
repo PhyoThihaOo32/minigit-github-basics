@@ -184,6 +184,8 @@ void runAddPathTests(const fs::path& testRoot)
     }
 
     fs::remove(index);
+    expectFailure([&] { table.addPath(""); }, "empty entry", "must not be empty");
+    require(!fs::exists(index), "created a missing index for an empty entry");
     expectFailure([&] { table.addPath("notes.txt"); }, "missing index");
     require(!fs::exists(index), "created a missing index");
     checkNeighbors();
