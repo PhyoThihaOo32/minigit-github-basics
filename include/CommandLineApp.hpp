@@ -7,7 +7,8 @@ namespace minigit
 class CommandLineApp
 {
 public:
-    // M2 accepts only "minigit init". Errors print "Error: ..." and return 1.
+    // Accept "minigit init" and "minigit add <file>". Errors print
+    // "Error: ..." to stderr and return 1.
     int run(int argc, char* argv[]) const;
 };
 

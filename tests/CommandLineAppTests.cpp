@@ -98,6 +98,7 @@ bool checkRejectedArguments()
         {"minigit", "unknown"},
         {"minigit", "init", "extra"},
         {"minigit", "add"},
+        {"minigit", "add", "file.txt", "extra"},
         {"minigit", "commit"},
         {"minigit", "log"},
     };
@@ -113,6 +114,49 @@ bool checkRejectedArguments()
         passed = check(fs::is_empty(fs::current_path()),
                        "invalid arguments must not create metadata or other files") && passed;
     }
+    return passed;
+}
+
+bool checkAddDispatch()
+{
+    const fs::path addDirectory = fs::current_path() / "add-dispatch";
+    fs::create_directory(addDirectory);
+    WorkingDirectory workingDirectory(addDirectory);
+
+    const auto initialized = run({"minigit", "init"});
+    if (!check(initialized.exitCode == 0 && initialized.error.empty(),
+               "add dispatch fixture must initialize successfully"))
+    {
+        return false;
+    }
+
+    const minigit::FileSystem fileSystem;
+    const auto source = fs::path("nested") / "notes.txt";
+    fileSystem.createDirectories(source.parent_path());
+    if (!check(fileSystem.writeTextFile(source, "first staged bytes\n").ok,
+                  "could not create add source file"))
+    {
+        return false;
+    }
+
+    const auto added = run({"minigit", "add", "nested/notes.txt"});
+    bool passed = check(added.exitCode == 0 && added.error.empty(),
+                        "add with exactly one file argument must succeed")
+                  && check(added.output.find("Added ") != std::string::npos,
+                           "add must dispatch to the manager and print its success message");
+    const auto staged = fileSystem.readTextFile(
+        fs::path(".minigit") / "stage" / "nested" / "notes.txt");
+    const auto index = fileSystem.readTextFile(fs::path(".minigit") / "index.txt");
+    passed = check(staged.ok && staged.text == "first staged bytes\n",
+                   "add dispatch must stage the selected file") && passed;
+    passed = check(index.ok && index.text == "nested/notes.txt\n",
+                   "add dispatch must record the selected relative path") && passed;
+
+    const auto missing = run({"minigit", "add", "nested/missing.txt"});
+    passed = check(missing.exitCode == 1 && missing.output.empty(),
+                   "manager add failures must return 1 without success output") && passed;
+    passed = check(missing.error.rfind("Error: ", 0) == 0,
+                   "manager add exceptions must reach the existing CLI error handler") && passed;
     return passed;
 }
 
@@ -181,6 +225,7 @@ int main()
         WorkingDirectory workingDirectory(directory.path());
         passed = checkRejectedArguments();
         passed = checkInitDispatch() && passed;
+        passed = checkAddDispatch() && passed;
     }
     catch (const std::exception& failure)
     {
