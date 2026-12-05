@@ -32,6 +32,13 @@ namespace minigit
         };
         validateEntry(path);
 
+        // Inspect the link itself before the reader or writer can follow it.
+        if (std::filesystem::is_symlink(fileSystem_.fileStatus(indexPath_)))
+        {
+            throw std::runtime_error("Could not update index '" + indexPath_.string()
+                                     + "': index must not be a symbolic link");
+        }
+
         // Read first: a missing or unreadable index must never be recreated.
         const auto existing = readIndex();
         for (const auto& entry : existing)

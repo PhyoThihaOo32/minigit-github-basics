@@ -179,6 +179,18 @@ void runAddPathTests(const fs::path& testRoot)
     fs::remove(sentinel);
     fs::remove(index);
 
+    // An index link must not redirect a selection update into another file.
+    const auto linkTarget = root / "linked-index-target.txt";
+    const std::string targetBytes = "existing.txt\n";
+    writeFixture(linkTarget, targetBytes);
+    fs::create_symlink(linkTarget, index);
+    expectFailure([&] { table.addPath("new.txt"); }, "symbolic-link index");
+    require(fs::is_symlink(fs::symlink_status(index)), "removed or replaced the index link");
+    require(fs::read_symlink(index) == linkTarget, "changed the index link target");
+    require(readFixture(linkTarget) == targetBytes, "changed bytes through the index link");
+    checkNeighbors();
+    fs::remove(index);
+
     // Read succeeds, a canonical repeat performs no write, and a needed write
     // really fails. Checking unchanged bytes also catches premature truncation.
     const std::string originalBytes = "a.txt\r\nz.txt";

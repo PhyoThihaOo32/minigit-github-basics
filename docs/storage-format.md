@@ -128,6 +128,10 @@ If the index is already sorted and unique and contains the requested path,
 missing final newline). Otherwise it canonicalizes the complete entry list,
 even if the requested path was already selected. Missing, unreadable or wrong-type
 index paths are errors; adding a path never creates a missing index.
+Before reading or writing, `addPath()` also rejects a symbolic link at the index
+path, so it cannot update another file through that link. This check uses the
+existing non-following `FileSystem::fileStatus()` helper; it does not promise
+protection against another process replacing metadata while the command runs.
 
 IndexTable rejects empty entries and CR/LF before writing, even if the caller has
 already used `safeRelativeFile()`; the current M1 path validator does not reject
