@@ -1,10 +1,8 @@
 #include "FileSystem.hpp"
 #include "TextReader.hpp"
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <fstream>
-#include <random>
 #include <system_error>
 #include <stdexcept>
 
@@ -163,40 +161,23 @@ namespace minigit {
 
         // The scratch directory must not match the target even on case-insensitive
         // filesystems (for example, ".minigit-replace-0" vs ".MINIGIT-REPLACE-0").
-        const auto sameNameIgnoringCase = [](const fs::path& a, const fs::path& b) {
-            const std::string left = a.filename().string();
-            const std::string right = b.filename().string();
-            return left.size() == right.size()
-                && std::equal(left.begin(), left.end(), right.begin(),
-                              [](unsigned char x, unsigned char y) {
-                                  return std::tolower(x) == std::tolower(y);
-                              });
-        };
-
-        fs::path scratch;
         const auto sameNameIgnoringCase = [](const fs::path::string_type& left,
-                                             const fs::path::string_type& right) {
+                                            const fs::path::string_type& right) {
             const auto lower = [](fs::path::value_type c) {
                 return (c >= 'A' && c <= 'Z') ? static_cast<fs::path::value_type>(c - 'A' + 'a') : c;
             };
-            if (left.size() != right.size()) {
-                return false;
-            }
-            for (std::size_t i = 0; i < left.size(); ++i) {
-                if (lower(left[i]) != lower(right[i])) {
-                    return false;
-                }
-            }
-            return true;
+            return std::equal(left.begin(), left.end(), right.begin(), right.end(),
+                              [&](fs::path::value_type a, fs::path::value_type b) {
+                                  return lower(a) == lower(b);
+                              });
         };
-        std::mt19937_64 random(std::random_device{}());
         const fs::path::string_type targetName = target.filename().native();
 
-
+        fs::path scratch;
         bool scratchCreated = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
-            scratch = parent / (".minigit-replace-" + std::to_string(attempt));
-            if (scratch.lexically_normal() == target.lexically_normal()) {
+            const fs::path scratchName = ".minigit-replace-" + std::to_string(attempt);
+            if (sameNameIgnoringCase(scratchName.native(), targetName)) {
                 continue;
             }
             scratch = parent / scratchName;
