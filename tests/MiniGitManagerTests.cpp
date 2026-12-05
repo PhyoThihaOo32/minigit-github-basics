@@ -380,18 +380,20 @@ bool checkAddFailures(const fs::path& root)
     return passed;
 }
 
-// Regression: a staged name equal to the first scratch name must not collide.
-bool checkAddScratchNamedFile(const fs::path& root)
+// Regression: a staged name spelled like a scratch name, in any letter case,
+// must not collide with the scratch directory.
+bool checkAddScratchNamedFile(const fs::path& root,
+                              const std::string& name,
+                              const std::string& projectName)
 {
     const minigit::FileSystem fileSystem;
-    const auto projectRoot = root / "add-scratch-name";
+    const auto projectRoot = root / projectName;
     const minigit::RepositoryPaths paths(projectRoot);
     minigit::MiniGitManager manager(paths, fileSystem);
     {
         CoutCapture capture;
         manager.init();
     }
-    const std::string name = ".minigit-replace-0";
     if (!check(fileSystem.writeTextFile(projectRoot / name, "scratch-named bytes").ok,
                "could not create scratch-named fixture"))
     {
@@ -399,7 +401,7 @@ bool checkAddScratchNamedFile(const fs::path& root)
     }
     std::string message;
     return check(!addThrows(manager, name, message),
-                 "adding .minigit-replace-0 to an empty stage must succeed: " + message)
+                 "adding " + name + " to an empty stage must succeed: " + message)
         && check(fileHas(paths.stageFile(name), "scratch-named bytes"),
                  "the scratch-named file must be staged as a regular file")
         && check(fileHas(paths.indexFile(), name + "\n"),
@@ -698,7 +700,8 @@ int main()
         passed = checkDamagedRepositories(root) && passed;
         passed = checkAddedFiles(root) && passed;
         passed = checkAddFailures(root) && passed;
-        passed = checkAddScratchNamedFile(root) && passed;
+        passed = checkAddScratchNamedFile(root, ".minigit-replace-0", "add-scratch-name") && passed;
+        passed = checkAddScratchNamedFile(root, ".MINIGIT-REPLACE-0", "add-scratch-name-upper") && passed;
     }
     catch (const std::exception& failure)
     {

@@ -1,7 +1,9 @@
 #include "FileSystem.hpp"
 #include "TextReader.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
+#include <random>
 #include <system_error>
 #include <stdexcept>
 
@@ -159,12 +161,39 @@ namespace minigit {
         }
 
         fs::path scratch;
+        const auto sameNameIgnoringCase = [](const fs::path::string_type& left,
+                                             const fs::path::string_type& right) {
+            const auto lower = [](fs::path::value_type c) {
+                return (c >= 'A' && c <= 'Z') ? static_cast<fs::path::value_type>(c - 'A' + 'a') : c;
+            };
+            if (left.size() != right.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i) {
+                if (lower(left[i]) != lower(right[i])) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::mt19937_64 random(std::random_device{}());
+        const fs::path::string_type targetName = target.filename().native();
+
+
         bool scratchCreated = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
-            scratch = parent / (".minigit-replace-" + std::to_string(attempt));
-            if (scratch.lexically_normal() == target.lexically_normal()) {
+            static const char hexDigits[] = "0123456789abcdef";
+            std::uint64_t value = random();
+            std::string name = ".minigit-replace-";
+            for (int digit = 0; digit < 16; ++digit) {
+                name += hexDigits[value & 0xF];
+                value >>= 4;
+            }
+            const fs::path scratchName(name);
+            if (sameNameIgnoringCase(scratchName.native(), targetName)) {
                 continue;
             }
+            scratch = parent / scratchName;
             error.clear();
             if (fs::create_directory(scratch, error)) {
                 scratchCreated = true;
