@@ -1,6 +1,7 @@
 #include "FileSystem.hpp"
 #include "TextReader.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <random>
@@ -160,6 +161,18 @@ namespace minigit {
             }
         }
 
+        // The scratch directory must not match the target even on case-insensitive
+        // filesystems (for example, ".minigit-replace-0" vs ".MINIGIT-REPLACE-0").
+        const auto sameNameIgnoringCase = [](const fs::path& a, const fs::path& b) {
+            const std::string left = a.filename().string();
+            const std::string right = b.filename().string();
+            return left.size() == right.size()
+                && std::equal(left.begin(), left.end(), right.begin(),
+                              [](unsigned char x, unsigned char y) {
+                                  return std::tolower(x) == std::tolower(y);
+                              });
+        };
+
         fs::path scratch;
         const auto sameNameIgnoringCase = [](const fs::path::string_type& left,
                                              const fs::path::string_type& right) {
@@ -182,15 +195,8 @@ namespace minigit {
 
         bool scratchCreated = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
-            static const char hexDigits[] = "0123456789abcdef";
-            std::uint64_t value = random();
-            std::string name = ".minigit-replace-";
-            for (int digit = 0; digit < 16; ++digit) {
-                name += hexDigits[value & 0xF];
-                value >>= 4;
-            }
-            const fs::path scratchName(name);
-            if (sameNameIgnoringCase(scratchName.native(), targetName)) {
+            scratch = parent / (".minigit-replace-" + std::to_string(attempt));
+            if (scratch.lexically_normal() == target.lexically_normal()) {
                 continue;
             }
             scratch = parent / scratchName;
