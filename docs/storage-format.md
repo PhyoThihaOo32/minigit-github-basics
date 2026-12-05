@@ -118,27 +118,11 @@ constructing stage locations. Reject CR and LF inside an index entry because
 one entry must occupy one line.
 
 `IndexTable::readIndex()` delegates disk reading to the existing FileSystem
-reader and returns entries in stored order, including duplicates. `addPath()`
-compares complete entries and writes ascending, case-sensitive lexicographic
-order with exact duplicates removed. Each written entry ends with LF, including
-the final entry. Nested paths keep `/` separators supplied by the caller.
-
-If the index is already sorted and unique and contains the requested path,
-`addPath()` does not write, preserving the existing bytes (including CRLF or a
-missing final newline). Otherwise it canonicalizes the complete entry list,
-even if the requested path was already selected. Missing, unreadable or wrong-type
-index paths are errors; adding a path never creates a missing index.
-Before reading or writing, `addPath()` also rejects a symbolic link at the index
-path, so it cannot update another file through that link. This check uses the
-existing non-following `FileSystem::fileStatus()` helper; it does not promise
-protection against another process replacing metadata while the command runs.
-
-IndexTable rejects empty entries and CR/LF before writing, even if the caller has
-already used `safeRelativeFile()`; the current M1 path validator does not reject
-line breaks. Invalid stored entries also cause an error without rewriting the
-index. Read and write failures are reported to the caller. Adding a selection
-changes only the root index; it does not change stage, HEAD, next-id.txt or saved
-commits. This operation does not promise rollback after a partial I/O failure.
+reader. `addPath()` validates the requested path and stored entries, writes
+entries in sorted order, and keeps each exact entry only once. Reject empty
+entries and embedded CR/LF; the reader strips delimiter CR bytes from valid
+CRLF lines. A canonical selection is not rewritten, and a symlinked index is
+rejected before reading or writing it.
 
 The existing `FileSystem::readIndex()` takes a non-const path reference. Inside
 `IndexTable::readIndex() const`, use a local copy so the stored path stays const:

@@ -24,8 +24,10 @@ public:
     // Print the success/already-initialized message; the CLI prints errors.
     void init();
 
-    // Later milestones implement these commands; M2 must not call them.
+    // Stage one working file and add its project-relative path to the index.
     void add(const std::string& argument);
+
+    // Later milestones implement commit, log, and status.
     void commit(const std::string& message);
     void log() const;
     void status() const;
