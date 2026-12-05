@@ -22,8 +22,10 @@ public:
     std::vector<std::string> readIndex() const;
 
     // The caller validates paths first; reject CR/LF here before writing entries.
-    // Adding an existing entry changes nothing. removePath only unselects a path.
+    // Store sorted, unique entries; an already canonical selection is not rewritten.
     void addPath(const std::string& path) const;
+
+    // Only unselect a path; preserve its working file.
     void removePath(const std::string& path) const;
 
     // Empty the index while keeping the file itself.
