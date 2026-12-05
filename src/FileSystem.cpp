@@ -5,6 +5,12 @@
 #include <system_error>
 #include <stdexcept>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace minigit {
 
@@ -84,9 +90,8 @@ namespace minigit {
     {
         std::filesystem::copy_file(source, target);
     }
-    // FS-7: Validate both ends first, then create parents and copy exact bytes.
-    void FileSystem::replaceFile(const std::filesystem::path& source,
-                                 const std::filesystem::path& target) const
+    // FS-7: Validate both ends, then atomically replace the target with exact source bytes.
+    ReplaceResult FileSystem::replaceFile(const std::filesystem::path& source, const std::filesystem::path& target) const
     {
         namespace fs = std::filesystem;
         std::error_code error;
@@ -143,19 +148,75 @@ namespace minigit {
         }
 
         // Only now create missing parents.
-        const fs::path parent = target.parent_path();
+        const fs::path parent = target.parent_path().empty()
+                                    ? fs::path(".")
+                                    : target.parent_path();
         if (!parent.empty()) {
-            fs::create_directories(parent, error);
             if (error) {
                 throw fs::filesystem_error("replaceFile: could not create target directory", parent, error);
             }
         }
 
-        // copy_file copies bytes unchanged (no line-ending conversion).
-        fs::copy_file(source, target, fs::copy_options::overwrite_existing, error);
-        if (error) {
-            throw fs::filesystem_error("replaceFile: could not copy file", source, target, error);
+        fs::path scratch;
+        bool scratchCreated = false;
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            scratch = parent / (".minigit-replace-" + std::to_string(attempt));
+            if (scratch.lexically_normal() == target.lexically_normal()) {
+                continue;
+            }
+            error.clear();
+            if (fs::create_directory(scratch, error)) {
+                scratchCreated = true;
+                break;
+            }
+            if (error && error != std::errc::file_exists) {
+                throw fs::filesystem_error("replaceFile: could not create temporary directory",
+                                           scratch, error);
+            }
         }
+        if (!scratchCreated) {
+            throw std::runtime_error("replaceFile: could not reserve a temporary directory beside '"
+                                     + target.string() + "'");
+        }
+
+        const fs::path replacement = scratch / "replacement";
+        fs::copy_file(source, replacement, fs::copy_options::none, error);
+        if (error) {
+            std::error_code cleanupError;
+            fs::remove(replacement, cleanupError);
+            cleanupError.clear();
+            fs::remove(scratch, cleanupError);
+            throw fs::filesystem_error("replaceFile: could not copy file",
+                                       source, replacement, error);
+        }
+
+        // Rename the fresh inode over the target so any other hard links keep
+        // referring to the old bytes.
+#ifdef _WIN32
+        if (!MoveFileExW(replacement.c_str(), target.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+        }
+#else
+        fs::rename(replacement, target, error);
+#endif
+        if (error) {
+            std::error_code cleanupError;
+            fs::remove(replacement, cleanupError);
+            cleanupError.clear();
+            fs::remove(scratch, cleanupError);
+            throw fs::filesystem_error("replaceFile: could not atomically replace target",
+                                       replacement, target, error);
+        }
+
+    ReplaceResult result;
+        fs::remove(scratch, error);
+        if (error) {
+            result.cleanupOk = false;
+            result.cleanupError = "could not remove temporary directory '"
+                                  + scratch.string() + "': " + error.message();
+        }
+        return result;
     }
 
     // Replace HEAD after the new ID has been written successfully.
