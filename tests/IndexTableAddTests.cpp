@@ -2,9 +2,11 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -41,7 +43,8 @@ std::string readFixture(const fs::path& path)
 }
 
 template <typename Operation>
-void expectFailure(Operation operation, const std::string& label)
+void expectFailure(Operation operation, const std::string& label,
+                   const std::string& reason = {})
 {
     bool threw = false;
     try
@@ -51,8 +54,14 @@ void expectFailure(Operation operation, const std::string& label)
     catch (const std::runtime_error& error)
     {
         threw = true;
-        require(std::string(error.what()).find("index.txt") != std::string::npos,
-                label + " must identify the index: " + error.what());
+        const std::string message = error.what();
+        require(message.find("index.txt") != std::string::npos,
+                label + " must identify the index: " + message);
+        if (!reason.empty())
+        {
+            require(message.find(reason) != std::string::npos,
+                    label + " must report " + reason + ": " + message);
+        }
     }
     require(threw, label + " must throw std::runtime_error");
 }
@@ -118,8 +127,8 @@ void runAddPathTests(const fs::path& testRoot)
                     "changed unrelated data at " + fixture.first.string());
         }
     };
-    const auto checkIndex = [&](const std::string& expected) {
-        require(readFixture(index) == expected, "unexpected index bytes");
+    const auto checkIndex = [&](const std::string& expected, const std::string& label = "add") {
+        require(readFixture(index) == expected, label + ": unexpected index bytes");
         checkNeighbors();
     };
 
@@ -144,6 +153,15 @@ void runAddPathTests(const fs::path& testRoot)
     table.addPath("a.txt");
     checkIndex("a.txt\nz.txt\n");
 
+    // An existing selection must still trigger a rewrite if either invariant fails.
+    writeFixture(index, "z.txt\r\na.txt");
+    table.addPath("a.txt");
+    checkIndex("a.txt\nz.txt\n", "sort unsorted unique entries");
+
+    writeFixture(index, "a.txt\r\nz.txt\r\nz.txt");
+    table.addPath("a.txt");
+    checkIndex("a.txt\nz.txt\n", "deduplicate an already sorted index");
+
     // Case-sensitive comparisons preserve distinct spellings.
     writeFixture(index, "notes.txt\n");
     table.addPath("Notes.txt");
@@ -157,7 +175,8 @@ void runAddPathTests(const fs::path& testRoot)
     }
 
     // A malformed stored entry must not be copied into a newly written index.
-    for (const std::string malformed : {"\nnotes.txt\n", "bad\rname.txt\n"})
+    for (const std::string malformed : {"\nnotes.txt\n", "bad\rname.txt\n",
+                                        "notes.txt\r\n\r\n", "notes.txt\r"})
     {
         writeFixture(index, malformed);
         expectFailure([&] { table.addPath("new.txt"); }, "invalid stored entry");
@@ -179,17 +198,43 @@ void runAddPathTests(const fs::path& testRoot)
     fs::remove(sentinel);
     fs::remove(index);
 
-    // An index link must not redirect a selection update into another file.
+    // Reject an index link even when the selection is already canonical.
     const auto linkTarget = root / "linked-index-target.txt";
     const std::string targetBytes = "existing.txt\n";
     writeFixture(linkTarget, targetBytes);
-    fs::create_symlink(linkTarget, index);
-    expectFailure([&] { table.addPath("new.txt"); }, "symbolic-link index");
-    require(fs::is_symlink(fs::symlink_status(index)), "removed or replaced the index link");
-    require(fs::read_symlink(index) == linkTarget, "changed the index link target");
-    require(readFixture(linkTarget) == targetBytes, "changed bytes through the index link");
-    checkNeighbors();
-    fs::remove(index);
+    std::error_code linkError;
+    fs::create_symlink(linkTarget, index, linkError);
+#ifdef _WIN32
+    if (linkError)
+    {
+        // Windows runners may not have permission to create symbolic links.
+        std::cout << "SKIPPED: addPath symbolic-link checks: " << linkError.message() << '\n';
+    }
+    else
+#endif
+    {
+        require(!linkError, "could not create index link: " + linkError.message());
+        const auto checkLink = [&](const fs::path& expectedTarget) {
+            require(fs::is_symlink(fs::symlink_status(index)),
+                    "removed or replaced the index link");
+            require(fs::read_symlink(index) == expectedTarget, "changed the index link target");
+            checkNeighbors();
+        };
+        expectFailure([&] { table.addPath("existing.txt"); },
+                      "canonical selection through a linked index", "symbolic link");
+        expectFailure([&] { table.addPath("new.txt"); },
+                      "new selection through a linked index", "symbolic link");
+        checkLink(linkTarget);
+        require(readFixture(linkTarget) == targetBytes, "changed bytes through the index link");
+        fs::remove(index);
+
+        const auto missingTarget = root / "missing-index-target.txt";
+        fs::create_symlink(missingTarget, index);
+        expectFailure([&] { table.addPath("new.txt"); }, "dangling index link", "symbolic link");
+        checkLink(missingTarget);
+        require(!fs::exists(missingTarget), "created the dangling index link's target");
+        fs::remove(index);
+    }
 
     // Read succeeds, a canonical repeat performs no write, and a needed write
     // really fails. Checking unchanged bytes also catches premature truncation.
