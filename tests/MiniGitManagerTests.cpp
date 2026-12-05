@@ -163,6 +163,198 @@ bool initThrows(minigit::MiniGitManager& manager, std::string& message)
     return false;
 }
 
+bool addThrows(minigit::MiniGitManager& manager,
+               const std::string& argument,
+               std::string& message)
+{
+    CoutCapture capture;
+    try
+    {
+        manager.add(argument);
+    }
+    catch (const std::exception& failure)
+    {
+        message = failure.what();
+        return true;
+    }
+    return false;
+}
+
+bool checkAddedFiles(const fs::path& root)
+{
+    const minigit::FileSystem fileSystem;
+    const auto projectRoot = root / "add-success";
+    const minigit::RepositoryPaths paths(projectRoot);
+    minigit::MiniGitManager manager(paths, fileSystem);
+    {
+        CoutCapture capture;
+        manager.init();
+    }
+    const auto headBefore = snapshot(paths.headFile());
+    const auto nextIdBefore = snapshot(paths.metadataRoot() / "next-id.txt");
+    const auto commitsBefore = snapshot(paths.metadataRoot() / "commits");
+
+    const auto workingFile = projectRoot / "zeta.txt";
+    if (!check(fileSystem.writeTextFile(workingFile, "first bytes").ok,
+               "could not create add fixture"))
+    {
+        return false;
+    }
+
+    std::string output;
+    {
+        CoutCapture capture;
+        manager.add("zeta.txt");
+        output = capture.text();
+    }
+    if (!check(output.find("Added zeta.txt") != std::string::npos,
+               "adding a file must print Added")
+        || !check(fileHas(paths.stageFile("zeta.txt"), "first bytes"),
+                  "the staged file must contain the working bytes")
+        || !check(fileHas(paths.indexFile(), "zeta.txt\n"),
+                  "the index must contain the added path"))
+    {
+        return false;
+    }
+
+    {
+        CoutCapture capture;
+        manager.add("zeta.txt");
+    }
+    if (!check(fileHas(paths.stageFile("zeta.txt"), "first bytes"),
+               "adding the same file again must preserve its staged bytes")
+        || !check(fileHas(paths.indexFile(), "zeta.txt\n"),
+                  "adding the same file again must not duplicate the index entry"))
+    {
+        return false;
+    }
+
+    if (!check(fileSystem.writeTextFile(workingFile, "changed bytes").ok,
+               "could not update add fixture"))
+    {
+        return false;
+    }
+    {
+        CoutCapture capture;
+        manager.add("zeta.txt");
+    }
+    if (!check(fileHas(paths.stageFile("zeta.txt"), "changed bytes"),
+               "adding a changed file must replace the staged bytes")
+        || !check(fileHas(paths.indexFile(), "zeta.txt\n"),
+                  "adding a changed file must keep one index entry"))
+    {
+        return false;
+    }
+
+    if (!check(fileSystem.writeTextFile(projectRoot / "src" / "main.cpp", "nested bytes").ok,
+               "could not create nested add fixture"))
+    {
+        return false;
+    }
+    {
+        CoutCapture capture;
+        manager.add("src/main.cpp");
+    }
+    return check(fileHas(paths.stageFile("src/main.cpp"), "nested bytes"),
+                 "a nested file must be staged at the same relative path")
+        && check(fileHas(paths.indexFile(), "src/main.cpp\nzeta.txt\n"),
+                 "index entries must use forward slashes and remain sorted")
+        && check(snapshot(paths.headFile()) == headBefore
+                     && snapshot(paths.metadataRoot() / "next-id.txt") == nextIdBefore
+                     && snapshot(paths.metadataRoot() / "commits") == commitsBefore,
+                 "add must not change HEAD, next-id.txt, or commits");
+}
+
+template <typename Setup>
+bool checkAddFailure(const fs::path& root,
+                     const std::string& name,
+                     const std::string& argument,
+                     Setup setup,
+                     bool initialized = true)
+{
+    const minigit::FileSystem fileSystem;
+    const auto projectRoot = root / ("add-error-" + name);
+    if (!check(fs::create_directory(projectRoot),
+               "could not create project for add error case: " + name))
+    {
+        return false;
+    }
+    const minigit::RepositoryPaths paths(projectRoot);
+    minigit::MiniGitManager manager(paths, fileSystem);
+    if (initialized)
+    {
+        CoutCapture capture;
+        manager.init();
+    }
+    if (!setup(projectRoot, paths, fileSystem))
+    {
+        return check(false, "could not create add error fixture: " + name);
+    }
+
+    const auto stageBefore = snapshot(paths.metadataRoot() / "stage");
+    const auto indexBefore = snapshot(paths.indexFile());
+    std::string message;
+    const bool threw = addThrows(manager, argument, message);
+    return check(threw, "add must reject invalid input: " + name)
+        && check(snapshot(paths.metadataRoot() / "stage") == stageBefore
+                     && snapshot(paths.indexFile()) == indexBefore,
+                 "failed add must leave stage and index unchanged: " + name)
+        && check(initialized || !fs::exists(paths.metadataRoot()),
+                 "add without a repository must not create .minigit");
+}
+
+bool checkAddFailures(const fs::path& root)
+{
+    const auto noSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+    const auto emptySetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+    const auto missingSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+    const auto folderSetup = [](const fs::path& projectRoot,
+                                const RepositoryPaths&,
+                                const FileSystem&) {
+        return fs::create_directory(projectRoot / "folder");
+    };
+    const auto outsideSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+    const auto absoluteSetup = [](const fs::path& projectRoot,
+                                  const RepositoryPaths&,
+                                  const FileSystem& fileSystem) {
+        return fileSystem.writeTextFile(projectRoot / "absolute.txt", "outside path").ok;
+    };
+    const auto metadataSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+    const auto unreadableIndexSetup = [](const fs::path&,
+                                         const RepositoryPaths& paths,
+                                         const FileSystem&) {
+        std::error_code error;
+        return fs::remove(paths.indexFile(), error) && !error
+            && fs::create_directory(paths.indexFile());
+    };
+    const auto lineBreakSetup = [](const fs::path&, const RepositoryPaths&, const FileSystem&) {
+        return true;
+    };
+
+    bool passed = true;
+    passed = checkAddFailure(root, "no-repository", "file.txt", noSetup, false) && passed;
+    passed = checkAddFailure(root, "empty-argument", "", emptySetup) && passed;
+    passed = checkAddFailure(root, "missing-file", "missing.txt", missingSetup) && passed;
+    passed = checkAddFailure(root, "folder", "folder", folderSetup) && passed;
+    passed = checkAddFailure(root, "outside", "../outside.txt", outsideSetup) && passed;
+    passed = checkAddFailure(root, "absolute", (root / "absolute-target.txt").string(),
+                             absoluteSetup) && passed;
+    passed = checkAddFailure(root, "metadata-path", ".minigit/HEAD", metadataSetup) && passed;
+    passed = checkAddFailure(root, "unreadable-index", "file.txt", unreadableIndexSetup) && passed;
+    passed = checkAddFailure(root, "line-break", "bad\nname.txt", lineBreakSetup) && passed;
+    return passed;
+}
+
 bool checkFreshInit(const fs::path& root)
 {
     const minigit::FileSystem fileSystem;
@@ -453,6 +645,8 @@ int main()
         passed = checkCrlfMetadataIsValid(root) && passed;
         passed = checkMinigitFile(root) && passed;
         passed = checkDamagedRepositories(root) && passed;
+        passed = checkAddedFiles(root) && passed;
+        passed = checkAddFailures(root) && passed;
     }
     catch (const std::exception& failure)
     {

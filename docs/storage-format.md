@@ -118,9 +118,10 @@ constructing stage locations. Reject CR and LF inside an index entry because
 one entry must occupy one line.
 
 `IndexTable::readIndex()` delegates disk reading to the existing FileSystem
-reader. `addPath()` preserves existing order and adds an exact entry only once.
-IndexTable must reject CR/LF before writing, even if the caller has already used
-`safeRelativeFile()`; the current M1 path validator does not reject line breaks.
+reader. `addPath()` writes entries in sorted order and keeps each exact entry
+only once. IndexTable must reject CR/LF before writing, even if the caller has
+already used `safeRelativeFile()`; the current M1 path validator does not reject
+line breaks.
 
 The existing `FileSystem::readIndex()` takes a non-const path reference. Inside
 `IndexTable::readIndex() const`, use a local copy so the stored path stays const:

@@ -1,6 +1,8 @@
 #include "MiniGitManager.hpp"
+#include "IndexTable.hpp"
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -63,6 +65,66 @@ std::runtime_error damaged(const fs::path& path, const std::string& problem)
                               + ". Fix or remove .minigit before running init again");
 }
 
+void validateSourcePath(const FileSystem& fileSystem,
+                        const fs::path& root,
+                        const fs::path& relative)
+{
+    fs::path current = root;
+    for (auto part = relative.begin(); part != relative.end(); ++part)
+    {
+        current /= *part;
+        const auto status = fileSystem.fileStatus(current);
+        const bool finalPart = std::next(part) == relative.end();
+        if (status.type() == fs::file_type::not_found)
+        {
+            throw std::runtime_error("working file does not exist: '" + current.string() + "'");
+        }
+        if (fs::is_symlink(status))
+        {
+            throw std::runtime_error("working file path contains a symbolic link: '"
+                                     + current.string() + "'");
+        }
+        if (finalPart ? !fs::is_regular_file(status) : !fs::is_directory(status))
+        {
+            throw std::runtime_error(finalPart
+                                         ? "working path is not a regular file: '" + current.string() + "'"
+                                         : "working file path has a non-directory ancestor: '"
+                                               + current.string() + "'");
+        }
+    }
+}
+
+void validateStageTarget(const FileSystem& fileSystem,
+                         const fs::path& stageRoot,
+                         const fs::path& relative)
+{
+    fs::path current = stageRoot;
+    for (auto part = relative.begin(); part != relative.end(); ++part)
+    {
+        current /= *part;
+        const auto status = fileSystem.fileStatus(current);
+        if (status.type() == fs::file_type::not_found)
+        {
+            return;
+        }
+        if (fs::is_symlink(status))
+        {
+            throw std::runtime_error("staging path contains a symbolic link: '"
+                                     + current.string() + "'");
+        }
+
+        const bool finalPart = std::next(part) == relative.end();
+        if (finalPart ? !fs::is_regular_file(status) : !fs::is_directory(status))
+        {
+            throw std::runtime_error(finalPart
+                                         ? "staged destination is not a regular file: '"
+                                               + current.string() + "'"
+                                         : "staging path has a non-directory ancestor: '"
+                                               + current.string() + "'");
+        }
+    }
+}
+
 } // namespace
 
 MiniGitManager::MiniGitManager(const RepositoryPaths& paths,
@@ -98,6 +160,52 @@ void MiniGitManager::init()
     validateRepository();
     std::cout << "MiniGit repository already initialized in "
               << metadataRoot.string() << '\n';
+}
+
+void MiniGitManager::add(const std::string& argument)
+{
+    const fs::path& metadataRoot = paths_.metadataRoot();
+    const auto metadataStatus = fileSystem_.fileStatus(metadataRoot);
+    if (metadataStatus.type() == fs::file_type::not_found)
+    {
+        throw std::runtime_error("MiniGit repository is not initialized: '"
+                                 + metadataRoot.string() + "'");
+    }
+    if (fs::is_symlink(metadataStatus))
+    {
+        throw damaged(metadataRoot, "is a symbolic link, not a directory");
+    }
+    if (!fs::is_directory(metadataStatus))
+    {
+        throw damaged(metadataRoot, "exists but is not a directory");
+    }
+
+    validateRepository();
+
+    if (argument.find_first_of("\r\n") != std::string::npos)
+    {
+        throw std::runtime_error("File path must not contain a line break");
+    }
+    const std::string path = paths_.safeRelativeFile(argument);
+    const fs::path relative(path);
+    validateSourcePath(fileSystem_, paths_.projectRoot(), relative);
+    validateStageTarget(fileSystem_, metadataRoot / "stage", relative);
+
+    IndexTable index(paths_, fileSystem_);
+    (void)index.readIndex();
+
+    fileSystem_.replaceFile(paths_.projectRoot() / relative, paths_.stageFile(path));
+    try
+    {
+        index.addPath(path);
+    }
+    catch (const std::exception& failure)
+    {
+        throw std::runtime_error("file was staged successfully, but the index update failed "
+                                 "and may be incomplete: " + std::string(failure.what()));
+    }
+
+    std::cout << "Added " << path << '\n';
 }
 
 void MiniGitManager::createRepository() const
