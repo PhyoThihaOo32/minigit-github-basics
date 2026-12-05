@@ -13,6 +13,8 @@
 namespace fs = std::filesystem;
 using namespace minigit;
 
+void runAddPathTests(const fs::path& testRoot);
+
 namespace
 {
 
@@ -220,6 +222,8 @@ int main()
         const fs::path directoryProject = folder / "directory-index-project";
         fs::create_directory(directoryProject);
         checkReadFailure(directoryProject, true);
+
+        runAddPathTests(folder);
 
         if (!testDir.cleanup(error))
         {

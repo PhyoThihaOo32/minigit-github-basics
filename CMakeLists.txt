@@ -77,7 +77,7 @@ if(BUILD_TESTING)
             "-DTEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/MinigitInitIntegration.cmake"
     )
-    add_executable(index_table_tests tests/IndexTableTests.cpp)
+    add_executable(index_table_tests tests/IndexTableTests.cpp tests/IndexTableAddTests.cpp)
     target_link_libraries(index_table_tests PRIVATE minigit_paths)
     add_test(NAME index_table_tests COMMAND index_table_tests)
 
