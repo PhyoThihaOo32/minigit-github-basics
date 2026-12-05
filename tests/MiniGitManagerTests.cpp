@@ -304,12 +304,19 @@ bool checkAddFailure(const fs::path& root,
 
     const auto stageBefore = snapshot(paths.metadataRoot() / "stage");
     const auto indexBefore = snapshot(paths.indexFile());
+    const auto headBefore = snapshot(paths.headFile());
+    const auto nextIdBefore = snapshot(paths.metadataRoot() / "next-id.txt");
+    const auto commitsBefore = snapshot(paths.metadataRoot() / "commits");
     std::string message;
     const bool threw = addThrows(manager, argument, message);
     return check(threw, "add must reject invalid input: " + name)
         && check(snapshot(paths.metadataRoot() / "stage") == stageBefore
                      && snapshot(paths.indexFile()) == indexBefore,
                  "failed add must leave stage and index unchanged: " + name)
+        && check(snapshot(paths.headFile()) == headBefore
+                     && snapshot(paths.metadataRoot() / "next-id.txt") == nextIdBefore
+                     && snapshot(paths.metadataRoot() / "commits") == commitsBefore,
+                 "failed add must not change HEAD, next-id.txt, or commits: " + name)
         && check(initialized || !fs::exists(paths.metadataRoot()),
                  "add without a repository must not create .minigit");
 }
@@ -346,7 +353,7 @@ bool checkAddFailures(const fs::path& root)
                                          const FileSystem&) {
         std::error_code error;
         return fs::remove(paths.indexFile(), error) && !error
-            && fs::create_directory(paths.indexFile());
+        && fs::create_directory(paths.indexFile());
     };
         const auto emptyIndexEntrySetup = [](const fs::path& projectRoot,
                                          const RepositoryPaths& paths,
@@ -372,6 +379,7 @@ bool checkAddFailures(const fs::path& root)
     passed = checkAddFailure(root, "line-break", "bad\nname.txt", lineBreakSetup) && passed;
     return passed;
 }
+
 // Regression: a staged name equal to the first scratch name must not collide.
 bool checkAddScratchNamedFile(const fs::path& root)
 {

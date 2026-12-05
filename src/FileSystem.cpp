@@ -152,6 +152,7 @@ namespace minigit {
                                     ? fs::path(".")
                                     : target.parent_path();
         if (!parent.empty()) {
+            fs::create_directories(parent, error);
             if (error) {
                 throw fs::filesystem_error("replaceFile: could not create target directory", parent, error);
             }
