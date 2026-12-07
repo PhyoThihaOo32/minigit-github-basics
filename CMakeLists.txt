@@ -12,6 +12,7 @@ target_sources(minigit_paths PRIVATE
     src/FileSystemPaths.cpp
     src/CommandLineApp.cpp
     src/IndexTable.cpp
+    src/CommitStore.cpp
 )
 target_include_directories(minigit_paths PUBLIC include)
 
@@ -88,5 +89,8 @@ if(BUILD_TESTING)
     target_link_libraries(index_table_tests PRIVATE minigit_paths)
     add_test(NAME index_table_tests COMMAND index_table_tests)
 
+    add_executable(commit_store_tests tests/CommitStoreTests.cpp)
+    target_link_libraries(commit_store_tests PRIVATE minigit_paths)
+    add_test(NAME commit_store_tests COMMAND commit_store_tests)
     set_tests_properties(minigit_init_integration minigit_add_integration PROPERTIES TIMEOUT 60)
 endif()
