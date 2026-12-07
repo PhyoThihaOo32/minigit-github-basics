@@ -152,6 +152,60 @@ void checkCommitDetails(const fs::path& root, const FileSystem& files)
     }
 }
 
+void checkCommitHistory(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+    const std::string timestamp = "2026-12-07T12:00:00Z\n";
+    writeCommitRecord(paths, "1", "", "first", timestamp);
+    writeCommitRecord(paths, "17", "1\r\n", "second", timestamp);
+    writeCommitRecord(paths, "9", "17\n", "third", timestamp);
+    writeFixture(paths.commitDirectory("12") / "message.txt", "unreachable and incomplete");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "18\n");
+    writeFixture(paths.committedFile("1", "notes.txt"), "saved");
+    writeFixture(paths.stageFile("notes.txt"), "staged");
+    writeFixture(root / "notes.txt", "working");
+
+    const auto expectHistory = [&](const std::string& head, const std::vector<std::string>& expected) {
+        writeFixture(paths.headFile(), head);
+        const auto before = snapshot(root);
+        if (store.getHistory() != expected || snapshot(root) != before)
+        {
+            throw std::runtime_error("history was incorrect or changed repository contents");
+        }
+    };
+    expectHistory("", {});
+    expectHistory("1", {"1"});
+    expectHistory("9\r\n", {"9", "17", "1"});
+
+    const auto readHistory = [&] { store.getHistory(); };
+    for (const auto* head : {"0", "09", "x", "../9", "9\n17\n", "\n", "\r\n"})
+    {
+        writeFixture(paths.headFile(), head);
+        expectReadError(root, readHistory, "HEAD");
+    }
+    fs::remove(paths.headFile());
+    expectReadError(root, readHistory, "HEAD");
+    fs::create_directory(paths.headFile());
+    expectReadError(root, readHistory, "HEAD");
+    fs::remove(paths.headFile());
+
+    const auto parent = paths.commitDirectory("17") / "parent.txt";
+    writeFixture(paths.headFile(), "9\n");
+    writeFixture(parent, "99");
+    expectReadError(root, readHistory, "commit 99");
+    writeFixture(parent, "invalid");
+    expectReadError(root, readHistory, "parent.txt");
+    writeFixture(parent, "1");
+    fs::remove(paths.commitDirectory("1") / "message.txt");
+    expectReadError(root, readHistory, "message.txt");
+    writeFixture(parent, "17");
+    expectReadError(root, readHistory, "cycle at commit 17");
+    writeFixture(parent, "9");
+    expectReadError(root, readHistory, "cycle at commit 9");
+}
+
 void expectManifestError(const CommitStore& store, const std::string& id,
                          const std::string& diagnostic)
 {
@@ -391,6 +445,7 @@ int main()
 
         checkSavedManifest(folder / "saved-manifest", fileSystem);
         checkCommitDetails(folder / "commit-details", fileSystem);
+        checkCommitHistory(folder / "commit-history", fileSystem);
 
         if (!testDir.cleanup(error))
         {

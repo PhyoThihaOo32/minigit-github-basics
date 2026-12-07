@@ -92,5 +92,6 @@ if(BUILD_TESTING)
     add_executable(commit_store_tests tests/CommitStoreTests.cpp)
     target_link_libraries(commit_store_tests PRIVATE minigit_paths)
     add_test(NAME commit_store_tests COMMAND commit_store_tests)
-    set_tests_properties(minigit_init_integration minigit_add_integration PROPERTIES TIMEOUT 60)
+    set_tests_properties(minigit_init_integration minigit_add_integration commit_store_tests
+                         PROPERTIES TIMEOUT 60)
 endif()
