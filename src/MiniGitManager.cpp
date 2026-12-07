@@ -1,4 +1,5 @@
 #include "MiniGitManager.hpp"
+#include "CommitMetadata.hpp"
 #include "IndexTable.hpp"
 #include <filesystem>
 #include <iostream>
@@ -15,37 +16,8 @@ namespace
 
 namespace fs = std::filesystem;
 
-// Metadata readers accept LF, CRLF, or no final newline (docs/storage-format.md).
-std::string withoutFinalLineEnding(std::string text)
-{
-    if (!text.empty() && text.back() == '\n')
-    {
-        text.pop_back();
-        if (!text.empty() && text.back() == '\r')
-        {
-            text.pop_back();
-        }
-    }
-    return text;
-}
-
-// A commit ID is one or more decimal digits with no leading zero, so "1" and
-// "01" can never name two different commit directories.
-bool isPositiveDecimalId(const std::string& text)
-{
-    if (text.empty() || text.front() == '0')
-    {
-        return false;
-    }
-    for (const char character : text)
-    {
-        if (character < '0' || character > '9')
-        {
-            return false;
-        }
-    }
-    return true;
-}
+using detail::isPositiveDecimalId;
+using detail::withoutFinalLineEnding;
 
 // Compare canonical decimal IDs without converting them, so huge values
 // cannot overflow an integer type.
