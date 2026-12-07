@@ -8,6 +8,7 @@
 #include <iterator>
 #include <string>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -107,6 +108,80 @@ void checkReadFailure(const fs::path& projectRoot, bool directoryAtIndex)
     {
         throw std::runtime_error("neighboring repository file changed on read failure");
     }
+}
+
+void checkClearIndex(const fs::path& projectRoot)
+{
+    const FileSystem fileSystem;
+    const RepositoryPaths paths(projectRoot);
+    const IndexTable table(paths, fileSystem);
+    const auto index = paths.indexFile();
+    const auto metadata = paths.metadataRoot();
+    const std::vector<std::pair<fs::path, std::string>> preserved = {
+        {projectRoot / "notes.txt", "working bytes\r\n"},
+        {metadata / "stage" / "notes.txt", "staged bytes\n"},
+        {paths.headFile(), "1\n"},
+        {metadata / "next-id.txt", "2\n"},
+        {metadata / "commits" / "1" / "files" / "notes.txt", "saved bytes"},
+    };
+    for (const auto& [path, bytes] : preserved)
+    {
+        fs::create_directories(path.parent_path());
+        writeBytes(path, bytes);
+    }
+    const auto checkPreserved = [&] {
+        for (const auto& [path, bytes] : preserved)
+        {
+            if (readBytes(path) != bytes)
+            {
+                throw std::runtime_error("clearIndex changed " + path.string());
+            }
+        }
+    };
+    const auto expectRejection = [&] {
+        try
+        {
+            table.clearIndex();
+        }
+        catch (const std::runtime_error& failure)
+        {
+            if (std::string(failure.what()).find("index.txt") == std::string::npos)
+            {
+                throw std::runtime_error("clearIndex error should identify index.txt");
+            }
+            return;
+        }
+        throw std::runtime_error("clearIndex accepted an invalid index path");
+    };
+
+    expectRejection();
+    if (fs::exists(index))
+    {
+        throw std::runtime_error("clearIndex created a missing index");
+    }
+    checkPreserved();
+
+    writeBytes(index, "notes.txt\ndocs/notes.txt\n");
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        table.clearIndex();
+        if (!fs::is_regular_file(fs::symlink_status(index)) || fs::file_size(index) != 0)
+        {
+            throw std::runtime_error("clearIndex must leave a zero-byte index.txt");
+        }
+        checkPreserved();
+    }
+
+    fs::remove(index);
+    fs::create_directory(index);
+    const auto sentinel = index / "keep.txt";
+    writeBytes(sentinel, "keep the directory contents");
+    expectRejection();
+    if (!fs::is_directory(index) || readBytes(sentinel) != "keep the directory contents")
+    {
+        throw std::runtime_error("clearIndex changed the directory at index.txt");
+    }
+    checkPreserved();
 }
 
 } // namespace
@@ -224,6 +299,7 @@ int main()
         checkReadFailure(directoryProject, true);
 
         runAddPathTests(folder);
+        checkClearIndex(folder / "clear-index-project");
 
         if (!testDir.cleanup(error))
         {

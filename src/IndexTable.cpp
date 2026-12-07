@@ -70,4 +70,24 @@ namespace minigit
             throw std::runtime_error("could not update index: " + result.error);
         }
     }
+
+    void IndexTable::clearIndex() const
+    {
+        const std::string errorPrefix = "could not clear index '" + indexPath_.string() + "': ";
+        // The text writer can create missing paths. Cleanup requires an existing index.
+        if (!std::filesystem::is_directory(fileSystem_.fileStatus(indexPath_.parent_path())))
+        {
+            throw std::runtime_error(errorPrefix + "expected an existing metadata directory");
+        }
+        if (!std::filesystem::is_regular_file(fileSystem_.fileStatus(indexPath_)))
+        {
+            throw std::runtime_error(errorPrefix + "expected an existing regular file");
+        }
+
+        const auto result = fileSystem_.writeTextFile(indexPath_, "");
+        if (!result.ok)
+        {
+            throw std::runtime_error("could not clear index: " + result.error);
+        }
+    }
 }
