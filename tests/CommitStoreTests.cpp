@@ -6,12 +6,179 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace minigit;
+
+namespace
+{
+void writeFixture(const fs::path& path, const std::string& bytes)
+{
+    fs::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output << bytes;
+    output.close();
+    if (!output)
+    {
+        throw std::runtime_error("could not write fixture: " + path.string());
+    }
+}
+
+std::string readFixture(const fs::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+    {
+        throw std::runtime_error("could not read fixture: " + path.string());
+    }
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+void expectManifestError(const CommitStore& store, const std::string& id,
+                         const std::string& diagnostic)
+{
+    try
+    {
+        (void)store.getCommittedFiles(id);
+    }
+    catch (const std::runtime_error& error)
+    {
+        if (std::string(error.what()).find(diagnostic) == std::string::npos)
+        {
+            throw std::runtime_error("unexpected manifest error: " + std::string(error.what()));
+        }
+        return;
+    }
+    throw std::runtime_error("expected a manifest error for commit '" + id + "'");
+}
+
+void checkSavedManifest(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+    const auto manifest = paths.commitDirectory("1") / "index.txt";
+    const auto otherManifest = paths.commitDirectory("2") / "index.txt";
+    const std::vector<std::pair<fs::path, std::string>> fixtures{
+        {paths.indexFile(), "selected.txt\n"},
+        {paths.headFile(), "2\n"},
+        {paths.metadataRoot() / "next-id.txt", "3\n"},
+        {paths.stageFile("selected.txt"), "staged bytes"},
+        {paths.committedFile("1", "main.cpp"), "saved bytes"},
+        {otherManifest, "different.txt\n"},
+        {root / "main.cpp", "working bytes"},
+    };
+    for (const auto& [path, bytes] : fixtures)
+    {
+        writeFixture(path, bytes);
+    }
+    const auto checkPreserved = [&] {
+        for (const auto& [path, bytes] : fixtures)
+        {
+            if (readFixture(path) != bytes)
+            {
+                throw std::runtime_error("manifest reader changed " + path.string());
+            }
+        }
+    };
+    const std::vector<std::pair<std::string, std::vector<std::string>>> validCases{
+        {"docs/notes.txt\nmain.cpp\n", {"docs/notes.txt", "main.cpp"}},
+        {"docs/notes.txt\r\nmain.cpp\r\n", {"docs/notes.txt", "main.cpp"}},
+        {"docs/notes.txt\nmain.cpp", {"docs/notes.txt", "main.cpp"}},
+        {"my..notes.txt\n", {"my..notes.txt"}},
+        {"", {}},
+    };
+    for (const auto& [bytes, expected] : validCases)
+    {
+        writeFixture(manifest, bytes);
+        if (store.getCommittedFiles("1") != expected || readFixture(manifest) != bytes)
+        {
+            throw std::runtime_error("manifest read changed the entries or bytes");
+        }
+        checkPreserved();
+    }
+    if (store.getCommittedFiles("2") != std::vector<std::string>{"different.txt"})
+    {
+        throw std::runtime_error("manifest reader did not use the requested commit");
+    }
+
+    for (const auto* id : {"", "0", "01", "-1", "+1", "../1", "1/2", "abc"})
+    {
+        expectManifestError(store, id, "commit ID");
+    }
+    expectManifestError(store, "999", "index.txt");
+    if (fs::exists(paths.commitDirectory("999")))
+    {
+        throw std::runtime_error("manifest reader created a missing commit directory");
+    }
+    const std::vector<std::string> malformed{
+        "\n", "a\rname.txt\n", "../outside.txt\n", ".minigit/HEAD\n",
+        "docs/.git/config\n", "/absolute.txt\n", "C:rooted.txt\n", "docs\\notes.txt\n",
+        "docs/./notes.txt\n", "docs/\n", "z.txt\na.txt\n", "a.txt\na.txt\n",
+        std::string("name\0.txt\n", 10),
+    };
+    for (const auto& bytes : malformed)
+    {
+        writeFixture(manifest, bytes);
+        expectManifestError(store, "1", "index.txt");
+        if (readFixture(manifest) != bytes)
+        {
+            throw std::runtime_error("manifest reader rewrote invalid data");
+        }
+        checkPreserved();
+    }
+
+#ifndef _WIN32
+    // POSIX permissions can exercise an actual open failure for an ordinary file.
+    const std::string readableBytes = "main.cpp\n";
+    writeFixture(manifest, readableBytes);
+    const auto permissions = fs::status(manifest).permissions();
+    fs::permissions(manifest, fs::perms::none);
+    try
+    {
+        if (!files.readTextFile(manifest).ok)
+        {
+            expectManifestError(store, "1", "index.txt");
+        }
+        else
+        {
+            std::cout << "Skipped unreadable manifest case: permissions do not prevent reads\n";
+        }
+    }
+    catch (...)
+    {
+        fs::permissions(manifest, permissions);
+        throw;
+    }
+    fs::permissions(manifest, permissions);
+    if (readFixture(manifest) != readableBytes)
+    {
+        throw std::runtime_error("manifest reader changed an unreadable file");
+    }
+#endif
+
+    fs::remove(manifest);
+    expectManifestError(store, "1", "index.txt");
+    if (fs::exists(manifest))
+    {
+        throw std::runtime_error("manifest reader created a missing manifest");
+    }
+
+    const auto sentinel = manifest / "keep.txt";
+    writeFixture(sentinel, "directory contents");
+    expectManifestError(store, "1", "index.txt");
+    if (!fs::is_directory(manifest) || readFixture(sentinel) != "directory contents")
+    {
+        throw std::runtime_error("manifest reader changed a directory at the index path");
+    }
+    checkPreserved();
+}
+} // namespace
 
 int main()
 {
@@ -109,6 +276,8 @@ int main()
 
             std::cout << "Test 3 passed\n";
         }
+
+        checkSavedManifest(folder / "saved-manifest", fileSystem);
 
         if (!testDir.cleanup(error))
         {
