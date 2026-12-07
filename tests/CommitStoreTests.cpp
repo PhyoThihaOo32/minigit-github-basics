@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -38,6 +39,117 @@ std::string readFixture(const fs::path& path)
         throw std::runtime_error("could not read fixture: " + path.string());
     }
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+auto snapshot(const fs::path& root)
+{
+    std::map<fs::path, std::string> entries;
+    for (const auto& entry : fs::recursive_directory_iterator(root))
+    {
+        entries.emplace(entry.path().lexically_relative(root),
+                        entry.is_directory() ? "dir" : "file:" + readFixture(entry.path()));
+    }
+    return entries;
+}
+
+template <typename Read>
+void expectReadError(const fs::path& root, Read read, const std::string& diagnostic)
+{
+    const auto before = snapshot(root);
+    try
+    {
+        read();
+    }
+    catch (const std::runtime_error& error)
+    {
+        if (std::string(error.what()).find(diagnostic) == std::string::npos)
+        {
+            throw std::runtime_error("unexpected error: " + std::string(error.what()));
+        }
+        if (snapshot(root) != before)
+        {
+            throw std::runtime_error("failed read changed repository contents");
+        }
+        return;
+    }
+    throw std::runtime_error("expected a read error mentioning " + diagnostic);
+}
+
+void writeCommitRecord(const RepositoryPaths& paths, const std::string& id,
+                       const std::string& parent, const std::string& message,
+                       const std::string& time)
+{
+    const auto directory = paths.commitDirectory(id);
+    writeFixture(directory / "parent.txt", parent);
+    writeFixture(directory / "message.txt", message);
+    writeFixture(directory / "time.txt", time);
+}
+
+void checkCommitDetails(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+    const std::string timestamp = "2024-02-29T23:01:32Z";
+    const std::string message = "  first line\r\n\nsecond line  \n";
+    writeCommitRecord(paths, "1", "", message, timestamp + "\r\n");
+    writeCommitRecord(paths, "7", "1\r\n", "later", timestamp + "\n");
+    writeCommitRecord(paths, "8", "7", "latest", timestamp);
+    writeFixture(paths.headFile(), "8\n");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "9\n");
+    writeFixture(paths.committedFile("1", "notes.txt"), "saved");
+    writeFixture(paths.stageFile("notes.txt"), "staged");
+    writeFixture(root / "notes.txt", "working");
+
+    const auto before = snapshot(root);
+    for (const auto& expected : {CommitInfo{"1", "", message, timestamp},
+                                 CommitInfo{"7", "1", "later", timestamp},
+                                 CommitInfo{"8", "7", "latest", timestamp}})
+    {
+        const auto info = store.getCommitInfo(expected.id);
+        if (info.id != expected.id || info.parentId != expected.parentId
+            || info.message != expected.message || info.time != expected.time)
+        {
+            throw std::runtime_error("incorrect saved fields for commit " + expected.id);
+        }
+    }
+    if (snapshot(root) != before)
+    {
+        throw std::runtime_error("reading commit details changed repository contents");
+    }
+
+    for (const auto* id : {"", "0", "01", "-1", "+1", "../1", "1/2", "abc"})
+    {
+        expectReadError(root, [&] { store.getCommitInfo(id); }, "commit ID");
+    }
+    expectReadError(root, [&] { store.getCommitInfo("99"); }, "commit 99");
+
+    const auto directory = paths.commitDirectory("7");
+    const auto readLaterCommit = [&] { store.getCommitInfo("7"); };
+    for (const auto* name : {"parent.txt", "message.txt", "time.txt"})
+    {
+        const auto path = directory / name;
+        const auto original = readFixture(path);
+        fs::remove(path);
+        expectReadError(root, readLaterCommit, name);
+        fs::create_directory(path);
+        expectReadError(root, readLaterCommit, name);
+        fs::remove(path);
+        writeFixture(path, original);
+    }
+
+    for (const auto& [name, bytes] : std::vector<std::pair<std::string, std::string>>{
+             {"parent.txt", "0\n"}, {"parent.txt", "../1"}, {"parent.txt", "1\n\n"},
+             {"message.txt", ""}, {"message.txt", " \r\n\t"},
+             {"time.txt", "2023-02-29T23:01:32Z"}, {"time.txt", "2024-01-01T24:00:00Z"},
+             {"time.txt", "2024-01-01T00:00:00+00:00"}, {"time.txt", timestamp + "\r"}})
+    {
+        const auto path = directory / name;
+        const auto original = readFixture(path);
+        writeFixture(path, bytes);
+        expectReadError(root, readLaterCommit, name);
+        writeFixture(path, original);
+    }
 }
 
 void expectManifestError(const CommitStore& store, const std::string& id,
@@ -278,6 +390,7 @@ int main()
         }
 
         checkSavedManifest(folder / "saved-manifest", fileSystem);
+        checkCommitDetails(folder / "commit-details", fileSystem);
 
         if (!testDir.cleanup(error))
         {
