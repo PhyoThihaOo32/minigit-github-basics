@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <system_error>
@@ -408,6 +409,85 @@ bool checkAddScratchNamedFile(const fs::path& root,
                  "the index must list the scratch-named file");
 }
 
+bool checkLog(const fs::path& root)
+{
+    const FileSystem files;
+    const RepositoryPaths paths(root);
+    MiniGitManager manager(paths, files);
+    fs::create_directory(root);
+
+    const auto expectError = [&](const std::string& diagnostic) {
+        const auto before = snapshot(root);
+        CoutCapture capture;
+        try
+        {
+            manager.log();
+        }
+        catch (const std::exception& error)
+        {
+            return check(std::string(error.what()).find(diagnostic) != std::string::npos,
+                         "log error must mention " + diagnostic)
+                && check(capture.text().empty(), "invalid history must not be displayed")
+                && check(snapshot(root) == before, "failed log must not change repository contents");
+        }
+        return check(false, "log must fail when " + diagnostic + " is missing or damaged");
+    };
+    const auto expectOutput = [&](const std::string& expected) {
+        const auto before = snapshot(root);
+        CoutCapture capture;
+        manager.log();
+        return check(capture.text() == expected, "log must display the exact expected output")
+            && check(snapshot(root) == before, "log must not change repository contents");
+    };
+    const auto write = [&](const fs::path& path, const std::string& bytes) {
+        const auto result = files.writeTextFile(path, bytes);
+        if (!result.ok)
+        {
+            throw std::runtime_error(result.error);
+        }
+    };
+
+    bool passed = expectError(".minigit");
+    {
+        CoutCapture capture;
+        manager.init();
+    }
+    write(paths.indexFile(), "notes.txt\n");
+    write(paths.stageFile("notes.txt"), "staged notes");
+    write(root / "notes.txt", "working notes");
+    passed = expectOutput("No commits yet\n") && passed;
+
+    const auto first = paths.commitDirectory("1");
+    write(first / "parent.txt", "");
+    write(first / "time.txt", "2026-12-05T08:30:00Z\n");
+    write(first / "message.txt", "first");
+    write(first / "index.txt", "notes.txt\n");
+    write(paths.committedFile("1", "notes.txt"), "saved notes");
+    write(paths.headFile(), "1");
+    write(paths.metadataRoot() / "next-id.txt", "2\n");
+    const std::string firstOutput =
+        "Commit: 1\nParent: none\nTime: 2026-12-05T08:30:00Z\nMessage: first\n";
+    passed = expectOutput(firstOutput) && passed;
+
+    const auto latest = paths.commitDirectory("5");
+    write(latest / "parent.txt", "1\r\n");
+    write(latest / "time.txt", "2026-12-06T21:30:00Z\r\n");
+    write(latest / "message.txt", "  latest\nextra line  \n");
+    write(paths.commitDirectory("3") / "message.txt", "unreachable");
+    write(paths.headFile(), "5\r\n");
+    write(paths.metadataRoot() / "next-id.txt", "6\n");
+    const std::string latestOutput =
+        "Commit: 5\nParent: 1\nTime: 2026-12-06T21:30:00Z\nMessage:   latest\nextra line  \n";
+    passed = expectOutput(latestOutput + "\n" + firstOutput) && passed;
+
+    fs::remove(first / "time.txt");
+    passed = expectError("time.txt") && passed;
+    write(first / "time.txt", "invalid");
+    passed = expectError("time.txt") && passed;
+    fs::remove(paths.headFile());
+    return expectError("HEAD") && passed;
+}
+
 bool checkFreshInit(const fs::path& root)
 {
     const minigit::FileSystem fileSystem;
@@ -700,6 +780,7 @@ int main()
         passed = checkDamagedRepositories(root) && passed;
         passed = checkAddedFiles(root) && passed;
         passed = checkAddFailures(root) && passed;
+        passed = checkLog(root / "log") && passed;
         passed = checkAddScratchNamedFile(root, ".minigit-replace-0", "add-scratch-name") && passed;
         passed = checkAddScratchNamedFile(root, ".MINIGIT-REPLACE-0", "add-scratch-name-upper") && passed;
     }
