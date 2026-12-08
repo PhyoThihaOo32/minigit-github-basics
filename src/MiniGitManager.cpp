@@ -1,5 +1,6 @@
 #include "MiniGitManager.hpp"
 #include "CommitMetadata.hpp"
+#include "CommitStore.hpp"
 #include "IndexTable.hpp"
 #include <filesystem>
 #include <iostream>
@@ -181,6 +182,37 @@ void MiniGitManager::add(const std::string& argument)
                   << replaceResult.cleanupError << '\n';
     }
     std::cout << "Added " << path << '\n';
+}
+
+void MiniGitManager::log() const
+{
+    requireDirectory(paths_.metadataRoot());
+    validateRepository();
+
+    const CommitStore store(paths_, fileSystem_);
+    const auto history = store.getHistory();
+    if (history.empty())
+    {
+        std::cout << "No commits yet\n";
+        return;
+    }
+
+    for (auto id = history.begin(); id != history.end(); ++id)
+    {
+        const auto info = store.getCommitInfo(*id);
+        if (id != history.begin())
+        {
+            std::cout << '\n';
+        }
+        std::cout << "Commit: " << info.id << '\n'
+                  << "Parent: " << (info.parentId.empty() ? "none" : info.parentId) << '\n'
+                  << "Time: " << info.time << '\n'
+                  << "Message: " << info.message;
+        if (info.message.back() != '\n')
+        {
+            std::cout << '\n';
+        }
+    }
 }
 
 void MiniGitManager::createRepository() const
