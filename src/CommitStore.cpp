@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace minigit
 {
@@ -59,6 +60,42 @@ namespace minigit
     CommitStore::CommitStore(const RepositoryPaths& paths, const FileSystem& fileSystem)
         : paths_(paths), fileSystem_(fileSystem)
     {
+    }
+
+    std::vector<std::string> CommitStore::getHistory() const
+    {
+        if (!std::filesystem::is_directory(fileSystem_.fileStatus(paths_.metadataRoot())))
+        {
+            throw std::runtime_error("cannot read HEAD: '" + paths_.metadataRoot().string()
+                                     + "' must be an existing directory");
+        }
+
+        const auto headPath = paths_.headFile();
+        const auto head = readRecord(fileSystem_, headPath);
+        if (head.empty())
+        {
+            return {};
+        }
+
+        std::string id = detail::withoutFinalLineEnding(head);
+        if (!detail::isPositiveDecimalId(id))
+        {
+            throw std::runtime_error("invalid commit ID in '" + headPath.string() + "'");
+        }
+
+        std::vector<std::string> history;
+        std::unordered_set<std::string> visited;
+        while (!id.empty())
+        {
+            if (!visited.insert(id).second)
+            {
+                throw std::runtime_error("commit history contains a cycle at commit " + id);
+            }
+            const auto info = getCommitInfo(id);
+            history.push_back(info.id);
+            id = info.parentId;
+        }
+        return history;
     }
 
     CommitInfo CommitStore::getCommitInfo(const std::string& commitId) const
