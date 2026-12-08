@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -344,6 +345,222 @@ void checkSavedManifest(const fs::path& root, const FileSystem& files)
     }
     checkPreserved();
 }
+
+void checkSaveCommit(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+
+    // Set up a fresh MiniGit repository.
+    fs::create_directories(paths.metadataRoot() / "stage");
+    fs::create_directories(paths.metadataRoot() / "commits");
+
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 1: Save the first commit.
+    writeFixture(paths.stageFile("notes.txt"), "staged version\r\n");
+    writeFixture(root / "notes.txt", "working version");
+
+    const std::string firstId =
+        store.saveCommit({"notes.txt"}, "First commit");
+
+    if (firstId != "1" ||
+        readFixture(paths.committedFile("1", "notes.txt")) != "staged version\r\n" ||
+        readFixture(paths.commitDirectory("1") / "parent.txt") != "" ||
+        readFixture(paths.commitDirectory("1") / "message.txt") != "First commit" ||
+        readFixture(paths.commitDirectory("1") / "index.txt") != "notes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "2\n")
+    {
+        throw std::runtime_error("saveCommit Test 1 failed");
+    }
+
+    const auto firstTime = store.getCommitInfo("1").time;
+    if (firstTime.size() != 20 ||
+        firstTime[4] != '-' || firstTime[10] != 'T' ||
+        firstTime[19] != 'Z')
+    {
+        throw std::runtime_error("First commit timestamp is invalid");
+    }
+
+    // saveCommit must not change HEAD, stage, index or working files.
+    if (readFixture(paths.headFile()) != "" ||
+        readFixture(paths.indexFile()) != "notes.txt\n" ||
+        readFixture(paths.stageFile("notes.txt")) != "staged version\r\n" ||
+        readFixture(root / "notes.txt") != "working version")
+    {
+        throw std::runtime_error("saveCommit changed protected files");
+    }
+
+    std::cout << "saveCommit Test 1 passed\n";
+
+    // Test 2: Carry forward unchanged files from the previous commit.
+    // Simulate MiniGitManager updating HEAD.
+    writeFixture(paths.headFile(), "1");
+
+    writeFixture(paths.stageFile("notes.txt"), "updated notes");
+    writeFixture(paths.stageFile("docs/empty.txt"), "");
+    writeFixture(root / "notes.txt", "newer unstaged text");
+
+    const std::string secondId = store.saveCommit(
+        {"notes.txt", "docs/empty.txt"}, "Second commit");
+
+    if (secondId != "2" ||
+        readFixture(paths.commitDirectory("2") / "parent.txt") != "1" ||
+        readFixture(paths.committedFile("2", "notes.txt")) != "updated notes" ||
+        readFixture(paths.committedFile("2", "docs/empty.txt")) != "" ||
+        readFixture(paths.commitDirectory("2") / "index.txt") !=
+            "docs/empty.txt\nnotes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "3\n")
+    {
+        throw std::runtime_error("saveCommit Test 2 failed");
+    }
+
+    // Verify the first snapshot is unchanged.
+    if (readFixture(paths.committedFile("1", "notes.txt")) != "staged version\r\n" ||
+        readFixture(paths.headFile()) != "1" ||
+        readFixture(root / "notes.txt") != "newer unstaged text")
+    {
+        throw std::runtime_error("Previous snapshot or working files changed");
+    }
+
+    std::cout << "saveCommit Test 2 passed\n";
+
+    // Test 3: New commit must carry forward an unselected parent file.
+    writeFixture(paths.headFile(), "2");
+    writeFixture(paths.stageFile("notes.txt"), "updated again");
+
+    const std::string thirdId =
+        store.saveCommit({"notes.txt"}, "Third commit");
+
+    if (thirdId != "3" ||
+        readFixture(paths.committedFile("3", "notes.txt")) != "updated again" ||
+        readFixture(paths.committedFile("3", "docs/empty.txt")) != "" ||
+        readFixture(paths.commitDirectory("3") / "index.txt") !=
+            "docs/empty.txt\nnotes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "4\n")
+    {
+        throw std::runtime_error("saveCommit Test 3 failed");
+    }
+
+    std::cout << "saveCommit Test 3 passed\n";
+
+    // Test 4: Invalid selections must not change the repository.
+    const auto before = snapshot(root);
+
+    for (const auto& selected : std::vector<std::vector<std::string>>{
+             {},
+             {"missing.txt"},
+             {"../outside.txt"},
+             {".minigit/HEAD"},
+             {"notes.txt", "notes.txt"},
+             {"C:/outside.txt"}})
+    {
+        bool failed = false;
+
+        try
+        {
+            store.saveCommit(selected, "Test message");
+        }
+        catch (const std::exception&)
+        {
+            failed = true;
+        }
+
+        if (!failed || snapshot(root) != before)
+        {
+            throw std::runtime_error(
+                "saveCommit did not safely reject invalid selection");
+        }
+    }
+
+    // Also reject a whitespace-only message.
+    bool blankMessageFailed = false;
+
+    try
+    {
+        store.saveCommit({"notes.txt"}, "   \t");
+    }
+    catch (const std::exception&)
+    {
+        blankMessageFailed = true;
+    }
+
+    if (!blankMessageFailed || snapshot(root) != before)
+    {
+        throw std::runtime_error("Blank message validation failed");
+    }
+
+    std::cout << "saveCommit Test 4 passed\n";
+}
+
+void checkSaveCommitErrors(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+
+    // Create a fresh repository.
+    fs::create_directories(paths.metadataRoot() / "stage");
+    fs::create_directories(paths.metadataRoot() / "commits");
+
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+    writeFixture(paths.stageFile("notes.txt"), "staged data");
+
+    // A failed validation must not change any files.
+    auto expectSaveError = [&]()
+    {
+        const auto before = snapshot(root);
+        bool failed = false;
+
+        try
+        {
+            store.saveCommit({"notes.txt"}, "Test commit");
+        }
+        catch (const std::exception&)
+        {
+            failed = true;
+        }
+
+        if (!failed || snapshot(root) != before)
+        {
+            throw std::runtime_error(
+                "saveCommit error test failed");
+        }
+    };
+
+    // Test 5: Invalid counter.
+    writeFixture(paths.metadataRoot() / "next-id.txt", "abc\n");
+    expectSaveError();
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 6: Counter overflow.
+    const std::string maxId = std::to_string(
+        std::numeric_limits<unsigned long long>::max());
+
+    writeFixture(paths.metadataRoot() / "next-id.txt", maxId + "\n");
+    expectSaveError();
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 7: Invalid HEAD.
+    writeFixture(paths.headFile(), "invalid\n");
+    expectSaveError();
+    writeFixture(paths.headFile(), "");
+
+    // Test 8: Commit ID already exists.
+    writeFixture(paths.commitDirectory("1") / "keep.txt", "original");
+    expectSaveError();
+
+    if (readFixture(paths.commitDirectory("1") / "keep.txt") != "original")
+    {
+        throw std::runtime_error("Existing commit was overwritten");
+    }
+
+    std::cout << "saveCommit error tests passed\n";
+}
+
 } // namespace
 
 int main()
@@ -446,6 +663,8 @@ int main()
         checkSavedManifest(folder / "saved-manifest", fileSystem);
         checkCommitDetails(folder / "commit-details", fileSystem);
         checkCommitHistory(folder / "commit-history", fileSystem);
+        checkSaveCommit(folder / "save-commit", fileSystem);
+        checkSaveCommitErrors(folder / "save-commit-errors", fileSystem);
 
         if (!testDir.cleanup(error))
         {

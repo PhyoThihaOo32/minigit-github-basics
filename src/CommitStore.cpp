@@ -1,10 +1,18 @@
 #include "CommitStore.hpp"
 #include "CommitMetadata.hpp"
-
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 #include <stdexcept>
 #include <unordered_set>
+#include <limits>
+#include <algorithm>
+#include <ctime>
+#include <iomanip>
+#include <set>
+#include <sstream>
+#include <system_error>
+#include <cctype>
 
 namespace minigit
 {
@@ -152,8 +160,7 @@ namespace minigit
         {
             if (std::filesystem::is_symlink(fileSystem_.fileStatus(path)))
             {
-                throw std::runtime_error("cannot read saved manifest: '" + path.string()
-                                         + "' is a symbolic link");
+                throw std::runtime_error("cannot read saved manifest: '" + path.string() + "' is a symbolic link");
             }
         }
 
@@ -180,16 +187,324 @@ namespace minigit
             }
             catch (const std::runtime_error& error)
             {
-                throw std::runtime_error("invalid entry at line " + std::to_string(i + 1)
-                                         + " in '" + manifest.string() + "': " + error.what());
+                throw std::runtime_error("invalid entry at line " + std::to_string(i + 1) + " in '" + manifest.string() + "': " + error.what());
             }
 
             if (i > 0 && entries[i - 1] >= entry)
             {
-                throw std::runtime_error("saved manifest '" + manifest.string()
-                                         + "' must be sorted and contain no duplicate paths");
+                throw std::runtime_error("saved manifest '" + manifest.string() + "' must be sorted and contain no duplicate paths");
             }
         }
         return entries;
+    }
+
+    std::string CommitStore::saveCommit( const std::vector<std::string>& selectedPaths, const std::string& message) const
+    {
+        // Validate message and selected files.
+        if (message.find_first_not_of(" \t\n\r\f\v") == std::string::npos)
+        {
+            throw std::runtime_error("Commit message cannot be empty");
+        }
+
+        if (selectedPaths.empty())
+        {
+            throw std::runtime_error("Nothing to commit");
+        }
+
+        std::unordered_set<std::string> uniquePaths;
+
+        for (const auto& path : selectedPaths)
+        {
+            if (path.empty() ||
+                path.find_first_of("\r\n\\") != std::string::npos ||
+                path.find('\0') != std::string::npos ||
+                path.back() == '/')
+            {
+                throw std::runtime_error("Invalid selected file path");
+            }
+
+            // Reject Windows drive paths on every platform.
+            if (path.size() >= 2 &&
+                std::isalpha(static_cast<unsigned char>(path[0])) &&
+                path[1] == ':')
+            {
+                throw std::runtime_error("Invalid Windows drive path");
+            }
+
+            if (paths_.safeRelativeFile(path) != path)
+            {
+                throw std::runtime_error("Selected file path is not normalized");
+            }
+
+            if (!uniquePaths.insert(path).second)
+            {
+                throw std::runtime_error("Duplicate selected path: " + path);
+            }
+        }
+
+        // Validate metadata directories.
+        const auto metadataRoot = paths_.metadataRoot();
+        const auto commitsRoot = metadataRoot / "commits";
+
+        for (const auto& directory : {metadataRoot, commitsRoot})
+        {
+            const auto status = fileSystem_.fileStatus(directory);
+
+            if (std::filesystem::is_symlink(status) ||
+                !std::filesystem::is_directory(status))
+            {
+                throw std::runtime_error(
+                    "Invalid metadata directory: " + directory.string());
+            }
+        }
+
+        // Read the previous commit ID.
+        const std::string parentId = detail::withoutFinalLineEnding(
+            readRecord(fileSystem_, paths_.headFile()));
+
+        if (!parentId.empty() && !detail::isPositiveDecimalId(parentId))
+        {
+            throw std::runtime_error("Invalid commit ID in HEAD");
+        }
+
+        // Read the next available commit ID.
+        const auto counterPath = metadataRoot / "next-id.txt";
+        const auto counterStatus = fileSystem_.fileStatus(counterPath);
+
+        if (std::filesystem::is_symlink(counterStatus) ||
+            !std::filesystem::is_regular_file(counterStatus))
+        {
+            throw std::runtime_error("Invalid next-id.txt file");
+        }
+
+        const std::string nextId = detail::withoutFinalLineEnding(
+            readRecord(fileSystem_, counterPath));
+
+        if (!detail::isPositiveDecimalId(nextId))
+        {
+            throw std::runtime_error("Invalid next commit ID");
+        }
+
+        unsigned long long number;
+
+        try
+        {
+            number = std::stoull(nextId);
+        }
+        catch (const std::out_of_range&)
+        {
+            throw std::runtime_error("Commit ID is too large");
+        }
+
+        if (number == std::numeric_limits<unsigned long long>::max())
+        {
+            throw std::runtime_error("Commit ID overflow");
+        }
+
+        // next-id must be greater than HEAD.
+        if (!parentId.empty() &&
+            (nextId.size() < parentId.size() ||
+            (nextId.size() == parentId.size() && nextId <= parentId)))
+        {
+            throw std::runtime_error(
+                "Next commit ID must be greater than HEAD");
+        }
+
+        const std::string followingId = std::to_string(number + 1);
+        const auto commitPath = paths_.commitDirectory(nextId);
+
+        // Never overwrite an occupied commit ID.
+        if (fileSystem_.fileStatus(commitPath).type() !=
+            std::filesystem::file_type::not_found)
+        {
+            throw std::runtime_error("Commit ID already exists: " + nextId);
+        }
+
+        // Read the previous snapshot.
+        std::vector<std::string> previousFiles;
+
+        if (!parentId.empty())
+        {
+            getCommitInfo(parentId);
+            previousFiles = getCommittedFiles(parentId);
+        }
+
+        // Validate all source files before writing.
+        auto checkSource = [&](const std::filesystem::path& root,
+                            const std::string& relativePath)
+        {
+            std::filesystem::path current = root;
+            const auto rootStatus = fileSystem_.fileStatus(current);
+
+            if (std::filesystem::is_symlink(rootStatus) ||
+                !std::filesystem::is_directory(rootStatus))
+            {
+                throw std::runtime_error(
+                    "Invalid source directory: " + current.string());
+            }
+
+            for (const auto& part : std::filesystem::path(relativePath))
+            {
+                current /= part;
+                const auto status = fileSystem_.fileStatus(current);
+
+                if (std::filesystem::is_symlink(status))
+                {
+                    throw std::runtime_error(
+                        "Source contains a symbolic link: " + current.string());
+                }
+
+                if (current == root / relativePath)
+                {
+                    if (!std::filesystem::is_regular_file(status))
+                    {
+                        throw std::runtime_error(
+                            "Missing or invalid source file: " + current.string());
+                    }
+                }
+                else if (!std::filesystem::is_directory(status))
+                {
+                    throw std::runtime_error(
+                        "Invalid source folder: " + current.string());
+                }
+            }
+        };
+
+        for (const auto& path : selectedPaths)
+        {
+            checkSource(metadataRoot / "stage", path);
+        }
+
+        for (const auto& path : previousFiles)
+        {
+            if (uniquePaths.count(path) == 0)
+            {
+                checkSource(paths_.commitDirectory(parentId) / "files", path);
+            }
+        }
+
+        // Build a complete sorted snapshot.
+        std::set<std::string> allFiles(previousFiles.begin(),
+                                    previousFiles.end());
+
+        for (const auto& path : selectedPaths)
+        {
+            allFiles.insert(path);
+        }
+
+        // Reject file/folder naming conflicts.
+        for (const auto& path : allFiles)
+        {
+            auto parent = std::filesystem::path(path).parent_path();
+
+            while (!parent.empty())
+            {
+                if (allFiles.count(parent.generic_string()) != 0)
+                {
+                    throw std::runtime_error(
+                        "File and folder path conflict: " + path);
+                }
+
+                parent = parent.parent_path();
+            }
+        }
+
+        // Generate UTC timestamp.
+        std::time_t now = std::time(nullptr);
+        std::tm utc{};
+
+    #ifdef _WIN32
+        if (gmtime_s(&utc, &now) != 0)
+    #else
+        if (gmtime_r(&now, &utc) == nullptr)
+    #endif
+        {
+            throw std::runtime_error("Could not get UTC time");
+        }
+
+        std::ostringstream timeText;
+        timeText << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ") << '\n';
+
+        // Start creating the new commit.
+        std::error_code error;
+
+        if (!std::filesystem::create_directory(commitPath, error))
+        {
+            throw std::runtime_error(
+                "Could not create commit directory: "
+                + commitPath.string() + ": " + error.message());
+        }
+
+        try
+        {
+            fileSystem_.createDirectories(commitPath / "files");
+        }
+        catch (const std::exception& e)
+        {
+            throw std::runtime_error(
+                "Could not create snapshot files directory: "
+                + std::string(e.what()));
+        }
+
+        // Copy each snapshot file exactly once.
+        for (const auto& path : allFiles)
+        {
+            std::filesystem::path source;
+
+            if (uniquePaths.count(path) != 0)
+            {
+                source = paths_.stageFile(path);
+            }
+            else
+            {
+                source = paths_.committedFile(parentId, path);
+            }
+
+            const auto destination = paths_.committedFile(nextId, path);
+
+            try
+            {
+                fileSystem_.createDirectories(destination.parent_path());
+                fileSystem_.copy(source, destination);
+            }
+            catch (const std::exception& e)
+            {
+                throw std::runtime_error(
+                    "Could not copy snapshot file '" + path + "': " + e.what());
+            }
+        }
+
+        // Helper for writing checked metadata records.
+        auto writeRecord = [&](const std::filesystem::path& path,
+                            const std::string& text)
+        {
+            const auto result = fileSystem_.writeTextFile(path, text);
+
+            if (!result.ok)
+            {
+                throw std::runtime_error(
+                    "Could not write '" + path.string() + "': " + result.error);
+            }
+        };
+
+        // Generate the sorted full manifest.
+        std::string manifest;
+
+        for (const auto& path : allFiles)
+        {
+            manifest += path + "\n";
+        }
+
+        // Save commit records.
+        writeRecord(commitPath / "parent.txt", parentId);
+        writeRecord(commitPath / "message.txt", message);
+        writeRecord(commitPath / "time.txt", timeText.str());
+        writeRecord(commitPath / "index.txt", manifest);
+
+        // Advance the counter last.
+        writeRecord(counterPath, followingId + "\n");
+
+        // HEAD, root index and staged files belong to the manager.
+        return nextId;
     }
 }
