@@ -259,8 +259,18 @@ namespace minigit
         }
 
         // Read the previous commit ID.
-        const std::string parentId = detail::withoutFinalLineEnding(
-            readRecord(fileSystem_, paths_.headFile()));
+        const std::string rawHead =
+            readRecord(fileSystem_, paths_.headFile());
+
+        const std::string parentId =
+            detail::withoutFinalLineEnding(rawHead);
+
+        // A fresh repository has a zero-byte HEAD.
+        // A newline-only HEAD is invalid.
+        if (!rawHead.empty() && parentId.empty())
+        {
+            throw std::runtime_error("Invalid empty HEAD file");
+        }
 
         if (!parentId.empty() && !detail::isPositiveDecimalId(parentId))
         {
@@ -406,6 +416,104 @@ namespace minigit
                 }
 
                 parent = parent.parent_path();
+            }
+        }
+
+        // Check whether commit storage is case-insensitive.
+        // Compare the same directory using different capitalization.
+        std::error_code caseError;
+        const auto alternateCommits = metadataRoot / "COMMITS";
+
+        const bool alternateExists =
+            std::filesystem::exists(alternateCommits, caseError);
+
+        if (caseError)
+        {
+            throw std::runtime_error(
+                "Could not check commit directory case sensitivity");
+        }
+
+        bool caseInsensitive = false;
+
+        if (alternateExists)
+        {
+            caseInsensitive = std::filesystem::equivalent(
+                commitsRoot, alternateCommits, caseError);
+
+            if (caseError)
+            {
+                throw std::runtime_error(
+                    "Could not compare commit directories");
+            }
+        }
+
+        if (caseInsensitive)
+        {
+            // Compare destination paths without ASCII letter case.
+            std::set<std::string> destinations;
+
+            for (const auto& path : allFiles)
+            {
+                std::string normalized = path;
+
+                std::transform(
+                    normalized.begin(), normalized.end(),
+                    normalized.begin(),
+                    [](unsigned char ch)
+                    {
+                        return static_cast<char>(std::tolower(ch));
+                    });
+
+                if (!destinations.insert(normalized).second)
+                {
+                    throw std::runtime_error(
+                        "Paths point to the same commit destination: " + path);
+                }
+            }
+
+            // Check file/folder conflicts with different capitalization.
+            for (const auto& path : destinations)
+            {
+                auto parent = std::filesystem::path(path).parent_path();
+
+                while (!parent.empty())
+                {
+                    if (destinations.count(parent.generic_string()) != 0)
+                    {
+                        throw std::runtime_error(
+                            "Commit file/folder destination conflict");
+                    }
+
+                    parent = parent.parent_path();
+                }
+            }
+        }
+
+        // Reject selected paths that refer to the same staged file.
+        // This catches notes.txt and NOTES.txt on Windows and
+        // case-insensitive Mac filesystems before writing anything.
+        for (std::size_t i = 0; i < selectedPaths.size(); ++i)
+        {
+            for (std::size_t j = i + 1; j < selectedPaths.size(); ++j)
+            {
+                const auto first = paths_.stageFile(selectedPaths[i]);
+                const auto second = paths_.stageFile(selectedPaths[j]);
+
+                std::error_code aliasError;
+                const bool sameFile =
+                    std::filesystem::equivalent(first, second, aliasError);
+
+                if (aliasError)
+                {
+                    throw std::runtime_error(
+                        "Could not compare staged file paths");
+                }
+
+                if (sameFile)
+                {
+                    throw std::runtime_error(
+                        "Selected paths refer to the same staged file");
+                }
             }
         }
 

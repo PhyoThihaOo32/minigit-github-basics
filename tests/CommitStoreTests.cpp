@@ -561,6 +561,130 @@ void checkSaveCommitErrors(const fs::path& root, const FileSystem& files)
     std::cout << "saveCommit error tests passed\n";
 }
 
+
+void checkSaveCommitReviewFixes(
+    const fs::path& root, const FileSystem& files)
+{
+    // Test 1: Reject newline-only HEAD.
+    {
+        const fs::path repo = root / "head-test";
+        const RepositoryPaths paths(repo);
+        const CommitStore store(paths, files);
+
+        fs::create_directories(paths.metadataRoot() / "stage");
+        fs::create_directories(paths.metadataRoot() / "commits");
+
+        writeFixture(paths.indexFile(), "notes.txt\n");
+        writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+        writeFixture(paths.stageFile("notes.txt"), "hello");
+
+        for (const std::string badHead : {"\n", "\r\n"})
+        {
+            writeFixture(paths.headFile(), badHead);
+
+            const auto before = snapshot(repo);
+            bool failed = false;
+
+            try
+            {
+                store.saveCommit({"notes.txt"}, "Test commit");
+            }
+            catch (const std::exception&)
+            {
+                failed = true;
+            }
+
+            if (!failed || snapshot(repo) != before)
+            {
+                throw std::runtime_error(
+                    "Newline-only HEAD was not safely rejected");
+            }
+        }
+
+        // A zero-byte HEAD must still be accepted.
+        writeFixture(paths.headFile(), "");
+
+        if (store.saveCommit({"notes.txt"}, "First commit") != "1")
+        {
+            throw std::runtime_error(
+                "Zero-byte HEAD was incorrectly rejected");
+        }
+
+        std::cout << "saveCommit HEAD regression test passed\n";
+    }
+
+    // Test 2: Check paths that differ only in capitalization.
+    {
+        const fs::path repo = root / "case-test";
+        const RepositoryPaths paths(repo);
+        const CommitStore store(paths, files);
+
+        fs::create_directories(paths.metadataRoot() / "stage");
+        fs::create_directories(paths.metadataRoot() / "commits");
+
+        writeFixture(paths.headFile(), "");
+        writeFixture(paths.indexFile(), "NOTES.txt\nnotes.txt\n");
+        writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+        writeFixture(paths.stageFile("notes.txt"), "lowercase");
+        writeFixture(paths.stageFile("NOTES.txt"), "uppercase");
+
+        std::error_code error;
+        const bool sameSource = fs::equivalent(
+            paths.stageFile("notes.txt"),
+            paths.stageFile("NOTES.txt"), error);
+
+        if (error)
+        {
+            throw std::runtime_error(
+                "Could not compare staged files");
+        }
+
+        if (sameSource)
+        {
+            // Case-insensitive filesystem:
+            // both names refer to the same file.
+            const auto before = snapshot(repo);
+            bool failed = false;
+
+            try
+            {
+                store.saveCommit(
+                    {"notes.txt", "NOTES.txt"}, "Test aliases");
+            }
+            catch (const std::exception&)
+            {
+                failed = true;
+            }
+
+            if (!failed || snapshot(repo) != before)
+            {
+                throw std::runtime_error(
+                    "Case alias created a partial snapshot");
+            }
+        }
+        else
+        {
+            // Case-sensitive filesystem:
+            // both names are separate valid files.
+            const std::string id = store.saveCommit(
+                {"notes.txt", "NOTES.txt"}, "Two distinct files");
+
+            if (id != "1" ||
+                readFixture(paths.committedFile("1", "notes.txt")) !=
+                    "lowercase" ||
+                readFixture(paths.committedFile("1", "NOTES.txt")) !=
+                    "uppercase")
+            {
+                throw std::runtime_error(
+                    "Distinct case-sensitive files failed");
+            }
+        }
+
+        std::cout << "saveCommit case regression test passed\n";
+    }
+}
+
 } // namespace
 
 int main()
@@ -665,6 +789,7 @@ int main()
         checkCommitHistory(folder / "commit-history", fileSystem);
         checkSaveCommit(folder / "save-commit", fileSystem);
         checkSaveCommitErrors(folder / "save-commit-errors", fileSystem);
+        checkSaveCommitReviewFixes(folder / "review-fixes", fileSystem);
 
         if (!testDir.cleanup(error))
         {
