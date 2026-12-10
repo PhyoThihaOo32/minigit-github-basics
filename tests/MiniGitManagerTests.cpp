@@ -3,7 +3,6 @@
 
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <regex>
@@ -831,6 +830,41 @@ bool checkCommittedFiles(const fs::path& root)
                  "successful later commits must clear the selection and preserve the working file");
 }
 
+bool checkCommitPreservesIndexHardLinks(const fs::path& root)
+{
+    const FileSystem files;
+    const RepositoryPaths paths(root);
+    MiniGitManager manager(paths, files);
+    CoutCapture output;
+    manager.init();
+
+    const auto index = paths.indexFile();
+    const auto selected = paths.stageFile("notes.txt");
+    const auto workingLink = root / "working-link.txt";
+    const auto unselectedLink = paths.stageFile("unselected-link.txt");
+    const std::string selection = "notes.txt\n";
+    if (!check(files.writeTextFile(index, selection).ok
+                   && files.writeTextFile(selected, "staged contents").ok,
+               "could not create hard-linked index fixtures"))
+    {
+        return false;
+    }
+    fs::create_hard_link(index, workingLink);
+    fs::create_hard_link(index, unselectedLink);
+
+    manager.commit("preserve index links");
+
+    return check(fileHas(workingLink, selection) && fileHas(unselectedLink, selection)
+                     && fs::equivalent(workingLink, unselectedLink),
+                 "committing must preserve working and unselected staged files hard-linked to the index")
+        && check(fileHas(index, "") && !fs::equivalent(index, workingLink),
+                 "commit must replace the index with a fresh empty file")
+        && check(fileHas(paths.headFile(), "1") && !fs::exists(selected)
+                     && fileHas(paths.committedFile("1", "notes.txt"), "staged contents")
+                     && output.text().find("Committed 1\n") != std::string::npos,
+                 "hard-linked index cleanup must still complete the commit");
+}
+
 bool commitThrows(MiniGitManager& manager, const std::string& message,
                   const std::string& expectedError)
 {
@@ -950,29 +984,30 @@ bool checkCommitIndexCleanupFailure(const fs::path& root)
     }
     if (!check(files.writeTextFile(paths.indexFile(), "notes.txt\n").ok
                    && files.writeTextFile(paths.stageFile("notes.txt"), "staged").ok,
-               "could not create read-only index fixture"))
+               "could not create index replacement failure fixture"))
     {
         return false;
     }
 
-    const auto index = paths.indexFile();
-    const auto originalPermissions = fs::status(index).permissions();
-    fs::permissions(index, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-                    fs::perm_options::remove);
-    if (std::ofstream(index, std::ios::app))
+    // Block index replacement without blocking snapshot creation or the HEAD update.
+    for (int attempt = 0; attempt < 100; ++attempt)
     {
-        fs::permissions(index, originalPermissions);
-        std::cout << "Skipped index cleanup failure test (read-only index is writable)\n";
-        return true;
+        fs::create_directory(paths.metadataRoot()
+                             / (".minigit-index-clear-" + std::to_string(attempt)));
+    }
+    const auto occupied = paths.metadataRoot() / ".minigit-index-clear-0" / "keep.txt";
+    if (!check(files.writeTextFile(occupied, "keep").ok, "could not populate occupied scratch directory"))
+    {
+        return false;
     }
 
-    const bool threw = commitThrows(manager, "message", "the stage was cleaned, but index cleanup failed");
-    fs::permissions(index, originalPermissions);
-    return threw && check(fileHas(paths.headFile(), "1")
-                              && fileHas(paths.committedFile("1", "notes.txt"), "staged")
-                              && !fs::exists(paths.stageFile("notes.txt"))
-                              && fileHas(index, "notes.txt\n"),
-                          "index failure must report the saved commit and completed stage cleanup");
+    return commitThrows(manager, "message", "the stage was cleaned, but index cleanup failed")
+        && check(fileHas(paths.headFile(), "1")
+                     && fileHas(paths.committedFile("1", "notes.txt"), "staged")
+                     && !fs::exists(paths.stageFile("notes.txt"))
+                     && fileHas(paths.indexFile(), "notes.txt\n")
+                     && fileHas(occupied, "keep"),
+                 "index failure must preserve the selection and report the completed commit and stage cleanup");
 }
 
 } // namespace
@@ -1004,6 +1039,7 @@ int main()
         passed = checkAddScratchNamedFile(root, ".minigit-replace-0", "add-scratch-name") && passed;
         passed = checkAddScratchNamedFile(root, ".MINIGIT-REPLACE-0", "add-scratch-name-upper") && passed;
         passed = checkCommittedFiles(root / "commit-success") && passed;
+        passed = checkCommitPreservesIndexHardLinks(root / "commit-index-hard-links") && passed;
         passed = checkCommitFailures(root / "commit-errors") && passed;
         passed = checkCommitUpdateFailures(root) && passed;
         passed = checkCommitIndexCleanupFailure(root / "commit-index-error") && passed;
