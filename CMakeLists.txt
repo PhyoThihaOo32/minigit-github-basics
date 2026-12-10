@@ -90,6 +90,12 @@ if(BUILD_TESTING)
     add_test(NAME index_table_tests COMMAND index_table_tests)
 
     add_executable(commit_store_tests tests/CommitStoreTests.cpp)
+    add_test(NAME minigit_commit_integration
+        COMMAND "${CMAKE_COMMAND}" "-DMINIGIT_EXE=$<TARGET_FILE:minigit>"
+            "-DTEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DSCENARIO=${CMAKE_CURRENT_SOURCE_DIR}/tests/MinigitCommitIntegration.cmake"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/M4Integration.cmake")
+    set_tests_properties(minigit_commit_integration PROPERTIES TIMEOUT 90)
     target_link_libraries(commit_store_tests PRIVATE minigit_paths)
     add_test(NAME commit_store_tests COMMAND commit_store_tests)
     set_tests_properties(minigit_init_integration minigit_add_integration commit_store_tests
