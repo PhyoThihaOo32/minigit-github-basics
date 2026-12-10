@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace minigit
 {
@@ -15,10 +16,10 @@ int CommandLineApp::run(int argc, char* argv[]) const
     try
     {
         // Validate command shape before inspecting or changing the project.
+        const std::string usage = "Usage: minigit init | minigit add <file> | minigit commit -m \"<message>\" | minigit log";
         if (argc < 2)
         {
-            throw std::runtime_error(
-                "No command provided. Usage: minigit init | minigit add <file>");
+            throw std::runtime_error("No command provided. " + usage);
         }
         const std::string command = argv[1];
 
@@ -37,10 +38,27 @@ int CommandLineApp::run(int argc, char* argv[]) const
                     "add requires exactly one file argument. Usage: minigit add <file>");
             }
         }
+        else if (command == "commit")
+        {
+            if (argc != 4 || std::string_view(argv[2]) != "-m")
+            {
+                throw std::runtime_error("Usage: minigit commit -m \"<message>\"");
+            }
+            if (std::string_view(argv[3]).find_first_not_of(" \t\r\n\f\v") == std::string_view::npos)
+            {
+                throw std::runtime_error("Commit message must contain non-whitespace text");
+            }
+        }
+        else if (command == "log")
+        {
+            if (argc != 2)
+            {
+                throw std::runtime_error("log does not accept extra arguments. Usage: minigit log");
+            }
+        }
         else
         {
-            throw std::runtime_error("Unknown command '" + command
-                                     + "'. Usage: minigit init | minigit add <file>");
+            throw std::runtime_error("Unknown command '" + command + "'. " + usage);
         }
 
         // The manager stores references, so these named dependencies outlive it.
@@ -51,10 +69,17 @@ int CommandLineApp::run(int argc, char* argv[]) const
         {
             manager.init();
         }
+        else if (command == "add")
+        {
+            manager.add(argv[2]);
+        }
+        else if (command == "commit")
+        {
+            manager.commit(argv[3]);
+        }
         else
         {
-            // Let manager failures reach the existing CLI error handler below.
-            manager.add(argv[2]);
+            manager.log();
         }
         return 0;
     }

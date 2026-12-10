@@ -27,7 +27,7 @@ public:
     // Stage one working file and add its project-relative path to the index.
     void add(const std::string& argument);
 
-    // Later milestones implement commit, log, and status.
+    // Save the selected files, update HEAD, then clear the committed selections.
     void commit(const std::string& message);
     void log() const;
     void status() const;
