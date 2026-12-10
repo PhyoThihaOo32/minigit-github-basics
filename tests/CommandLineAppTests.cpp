@@ -100,7 +100,13 @@ bool checkRejectedArguments()
         {"minigit", "add"},
         {"minigit", "add", "file.txt", "extra"},
         {"minigit", "commit"},
-        {"minigit", "log"},
+        {"minigit", "commit", "message"},
+        {"minigit", "commit", "-x", "message"},
+        {"minigit", "commit", "-m"},
+        {"minigit", "commit", "-m", ""},
+        {"minigit", "commit", "-m", " \t "},
+        {"minigit", "commit", "-m", "message", "extra"},
+        {"minigit", "log", "extra"},
     };
 
     bool passed = true;
@@ -115,6 +121,34 @@ bool checkRejectedArguments()
                        "invalid arguments must not create metadata or other files") && passed;
     }
     return passed;
+}
+
+bool checkCommitAndLogDispatch()
+{
+    const auto root = fs::current_path() / "commit-dispatch";
+    fs::create_directory(root);
+    WorkingDirectory workingDirectory(root);
+    const minigit::FileSystem fileSystem;
+    if (!check(run({"minigit", "init"}).exitCode == 0, "commit fixture must initialize"))
+        return false;
+    const auto empty = run({"minigit", "commit", "-m", "empty stage"});
+    if (!check(empty.exitCode == 1 && empty.output.empty()
+                   && empty.error.rfind("Error: Nothing to commit", 0) == 0,
+               "empty stage must report the manager error"))
+        return false;
+    if (!check(fileSystem.writeTextFile("notes.txt", "selected bytes").ok
+                   && run({"minigit", "add", "notes.txt"}).exitCode == 0,
+               "commit fixture must stage notes.txt"))
+        return false;
+    const std::string message = "  first commit  ";
+    const auto saved = run({"minigit", "commit", "-m", message});
+    const auto stored = fileSystem.readTextFile(root / ".minigit/commits/1/message.txt");
+    const auto history = run({"minigit", "log"});
+    return check(saved.exitCode == 0 && saved.error.empty() && stored.ok && stored.text == message,
+                 "commit must preserve the accepted message")
+        && check(history.exitCode == 0 && history.error.empty()
+                     && history.output.find("Message: " + message + "\n") != std::string::npos,
+                 "log must display the saved message");
 }
 
 bool checkAddDispatch()
@@ -226,6 +260,7 @@ int main()
         passed = checkRejectedArguments();
         passed = checkInitDispatch() && passed;
         passed = checkAddDispatch() && passed;
+        passed = checkCommitAndLogDispatch() && passed;
     }
     catch (const std::exception& failure)
     {
