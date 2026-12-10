@@ -774,6 +774,38 @@ void checkUnicodeCommitRecovery(
     std::cout << "saveCommit Unicode recovery test passed\n";
 }
 
+void checkCounterReplacement(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+    const auto counter = paths.metadataRoot() / "next-id.txt";
+    const auto working = root / "notes.txt";
+    const auto staged = paths.stageFile("notes.txt");
+
+    fs::create_directories(staged.parent_path());
+    fs::create_directories(paths.commitDirectory("1").parent_path());
+    writeFixture(counter, "1\n");
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    fs::create_hard_link(counter, working);
+    fs::create_hard_link(counter, staged);
+
+    if (store.saveCommit({"notes.txt"}, "Save linked file") != "1"
+        || readFixture(counter) != "2\n"
+        || readFixture(working) != "1\n"
+        || readFixture(staged) != "1\n"
+        || readFixture(paths.committedFile("1", "notes.txt")) != "1\n")
+    {
+        throw std::runtime_error("Updating next-id.txt changed the hard-linked file bytes");
+    }
+
+    if (fs::exists(paths.commitDirectory("1") / "next-id.tmp"))
+    {
+        throw std::runtime_error("Counter replacement left temporary files in the snapshot");
+    }
+    std::cout << "saveCommit counter replacement regression test passed\n";
+}
+
 } // namespace
 
 int main()
@@ -880,6 +912,7 @@ int main()
         checkSaveCommitErrors(folder / "save-commit-errors", fileSystem);
         checkSaveCommitReviewFixes(folder / "review-fixes", fileSystem);
         checkUnicodeCommitRecovery(folder / "unicode-recovery", fileSystem);
+        checkCounterReplacement(folder / "counter-replacement", fileSystem);
 
         if (!testDir.cleanup(error))
         {

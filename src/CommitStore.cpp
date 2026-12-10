@@ -599,8 +599,16 @@ namespace minigit
             writeRecord(commitPath / "time.txt", timeText.str());
             writeRecord(commitPath / "index.txt", manifest);
 
-            // Advance the counter last.
-            writeRecord(counterPath, followingId + "\n");
+            // Write the next ID inside the directory this save owns. Replacing
+            // the counter leaves any other hard links pointing to the old bytes.
+            const auto replacement = commitPath / "next-id.tmp";
+            writeRecord(replacement, followingId + "\n");
+            std::filesystem::rename(replacement, counterPath, error);
+            if (error)
+            {
+                throw std::runtime_error("Could not replace '" + counterPath.string()
+                                         + "': " + error.message());
+            }
         }
         catch (...)
         {
