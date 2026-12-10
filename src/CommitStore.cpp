@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <unordered_set>
 #include <limits>
-#include <algorithm>
 #include <ctime>
 #include <iomanip>
 #include <set>
@@ -500,8 +499,7 @@ namespace minigit
                 const auto second = paths_.stageFile(selectedPaths[j]);
 
                 std::error_code aliasError;
-                const bool sameFile =
-                    std::filesystem::equivalent(first, second, aliasError);
+                const bool sameFile = std::filesystem::equivalent(first, second, aliasError);
 
                 if (aliasError)
                 {
@@ -542,75 +540,87 @@ namespace minigit
                 "Could not create commit directory: "
                 + commitPath.string() + ": " + error.message());
         }
-
         try
         {
             fileSystem_.createDirectories(commitPath / "files");
+
+            // Copy each snapshot file exactly once.
+            for (const auto& path : allFiles)
+            {
+                std::filesystem::path source;
+
+                if (uniquePaths.count(path) != 0)
+                {
+                    source = paths_.stageFile(path);
+                }
+                else
+                {
+                    source = paths_.committedFile(parentId, path);
+                }
+
+                const auto destination = paths_.committedFile(nextId, path);
+
+                try
+                {
+                    fileSystem_.createDirectories(destination.parent_path());
+                    fileSystem_.copy(source, destination);
+                }
+                catch (const std::exception& e)
+                {
+                    throw std::runtime_error(
+                        "Could not copy snapshot file '" + path + "': " + e.what());
+                }
+            }
+
+            // Helper for writing checked metadata records.
+            auto writeRecord = [&](const std::filesystem::path& path,
+                                const std::string& text)
+            {
+                const auto result = fileSystem_.writeTextFile(path, text);
+
+                if (!result.ok)
+                {
+                    throw std::runtime_error(
+                        "Could not write '" + path.string() + "': " + result.error);
+                }
+            };
+
+            // Generate the sorted full manifest.
+            std::string manifest;
+
+            for (const auto& path : allFiles)
+            {
+                manifest += path + "\n";
+            }
+
+            // Save commit records.
+            writeRecord(commitPath / "parent.txt", parentId);
+            writeRecord(commitPath / "message.txt", message);
+            writeRecord(commitPath / "time.txt", timeText.str());
+            writeRecord(commitPath / "index.txt", manifest);
+
+            // Write the next ID inside the directory this save owns. Replacing
+            // the counter leaves any other hard links pointing to the old bytes.
+            const auto replacement = commitPath / "next-id.tmp";
+            writeRecord(replacement, followingId + "\n");
+            std::filesystem::rename(replacement, counterPath, error);
+            if (error)
+            {
+                throw std::runtime_error("Could not replace '" + counterPath.string()
+                                         + "': " + error.message());
+            }
         }
-        catch (const std::exception& e)
+        catch (...)
         {
-            throw std::runtime_error(
-                "Could not create snapshot files directory: "
-                + std::string(e.what()));
-        }
-
-        // Copy each snapshot file exactly once.
-        for (const auto& path : allFiles)
-        {
-            std::filesystem::path source;
-
-            if (uniquePaths.count(path) != 0)
-            {
-                source = paths_.stageFile(path);
-            }
-            else
-            {
-                source = paths_.committedFile(parentId, path);
-            }
-
-            const auto destination = paths_.committedFile(nextId, path);
-
-            try
-            {
-                fileSystem_.createDirectories(destination.parent_path());
-                fileSystem_.copy(source, destination);
-            }
-            catch (const std::exception& e)
+            std::error_code cleanupError;
+            std::filesystem::remove_all(commitPath, cleanupError);
+            if (cleanupError)
             {
                 throw std::runtime_error(
-                    "Could not copy snapshot file '" + path + "': " + e.what());
+                    "Could not clean up after failed commit: " + cleanupError.message());
             }
+            throw;
         }
-
-        // Helper for writing checked metadata records.
-        auto writeRecord = [&](const std::filesystem::path& path,
-                            const std::string& text)
-        {
-            const auto result = fileSystem_.writeTextFile(path, text);
-
-            if (!result.ok)
-            {
-                throw std::runtime_error(
-                    "Could not write '" + path.string() + "': " + result.error);
-            }
-        };
-
-        // Generate the sorted full manifest.
-        std::string manifest;
-
-        for (const auto& path : allFiles)
-        {
-            manifest += path + "\n";
-        }
-
-        // Save commit records.
-        writeRecord(commitPath / "parent.txt", parentId);
-        writeRecord(commitPath / "message.txt", message);
-        writeRecord(commitPath / "time.txt", timeText.str());
-        writeRecord(commitPath / "index.txt", manifest);
-
-        // Advance the counter last.
-        writeRecord(counterPath, followingId + "\n");
 
         // HEAD, root index and staged files belong to the manager.
         return nextId;
