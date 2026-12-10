@@ -7,7 +7,7 @@ namespace minigit
 class CommandLineApp
 {
 public:
-    // Accept "minigit init" and "minigit add <file>". Errors print
+    // Dispatch init, add <file>, commit -m "<message>", or log. Errors print
     // "Error: ..." to stderr and return 1.
     int run(int argc, char* argv[]) const;
 };
