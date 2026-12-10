@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -344,6 +345,467 @@ void checkSavedManifest(const fs::path& root, const FileSystem& files)
     }
     checkPreserved();
 }
+
+void checkSaveCommit(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+
+    // Set up a fresh MiniGit repository.
+    fs::create_directories(paths.metadataRoot() / "stage");
+    fs::create_directories(paths.metadataRoot() / "commits");
+
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 1: Save the first commit.
+    writeFixture(paths.stageFile("notes.txt"), "staged version\r\n");
+    writeFixture(root / "notes.txt", "working version");
+
+    const std::string firstId =
+        store.saveCommit({"notes.txt"}, "First commit");
+
+    if (firstId != "1" ||
+        readFixture(paths.committedFile("1", "notes.txt")) != "staged version\r\n" ||
+        readFixture(paths.commitDirectory("1") / "parent.txt") != "" ||
+        readFixture(paths.commitDirectory("1") / "message.txt") != "First commit" ||
+        readFixture(paths.commitDirectory("1") / "index.txt") != "notes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "2\n")
+    {
+        throw std::runtime_error("saveCommit Test 1 failed");
+    }
+
+    const auto firstTime = store.getCommitInfo("1").time;
+    if (firstTime.size() != 20 ||
+        firstTime[4] != '-' || firstTime[10] != 'T' ||
+        firstTime[19] != 'Z')
+    {
+        throw std::runtime_error("First commit timestamp is invalid");
+    }
+
+    // saveCommit must not change HEAD, stage, index or working files.
+    if (readFixture(paths.headFile()) != "" ||
+        readFixture(paths.indexFile()) != "notes.txt\n" ||
+        readFixture(paths.stageFile("notes.txt")) != "staged version\r\n" ||
+        readFixture(root / "notes.txt") != "working version")
+    {
+        throw std::runtime_error("saveCommit changed protected files");
+    }
+
+    std::cout << "saveCommit Test 1 passed\n";
+
+    // Test 2: Carry forward unchanged files from the previous commit.
+    // Simulate MiniGitManager updating HEAD.
+    writeFixture(paths.headFile(), "1");
+
+    writeFixture(paths.stageFile("notes.txt"), "updated notes");
+    writeFixture(paths.stageFile("docs/empty.txt"), "");
+    writeFixture(root / "notes.txt", "newer unstaged text");
+
+    const std::string secondId = store.saveCommit(
+        {"notes.txt", "docs/empty.txt"}, "Second commit");
+
+    if (secondId != "2" ||
+        readFixture(paths.commitDirectory("2") / "parent.txt") != "1" ||
+        readFixture(paths.committedFile("2", "notes.txt")) != "updated notes" ||
+        readFixture(paths.committedFile("2", "docs/empty.txt")) != "" ||
+        readFixture(paths.commitDirectory("2") / "index.txt") !=
+            "docs/empty.txt\nnotes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "3\n")
+    {
+        throw std::runtime_error("saveCommit Test 2 failed");
+    }
+
+    // Verify the first snapshot is unchanged.
+    if (readFixture(paths.committedFile("1", "notes.txt")) != "staged version\r\n" ||
+        readFixture(paths.headFile()) != "1" ||
+        readFixture(root / "notes.txt") != "newer unstaged text")
+    {
+        throw std::runtime_error("Previous snapshot or working files changed");
+    }
+
+    std::cout << "saveCommit Test 2 passed\n";
+
+    // Test 3: New commit must carry forward an unselected parent file.
+    writeFixture(paths.headFile(), "2");
+    writeFixture(paths.stageFile("notes.txt"), "updated again");
+
+    const std::string thirdId =
+        store.saveCommit({"notes.txt"}, "Third commit");
+
+    if (thirdId != "3" ||
+        readFixture(paths.committedFile("3", "notes.txt")) != "updated again" ||
+        readFixture(paths.committedFile("3", "docs/empty.txt")) != "" ||
+        readFixture(paths.commitDirectory("3") / "index.txt") !=
+            "docs/empty.txt\nnotes.txt\n" ||
+        readFixture(paths.metadataRoot() / "next-id.txt") != "4\n")
+    {
+        throw std::runtime_error("saveCommit Test 3 failed");
+    }
+
+    std::cout << "saveCommit Test 3 passed\n";
+
+    // Test 4: Invalid selections must not change the repository.
+    const auto before = snapshot(root);
+
+    for (const auto& selected : std::vector<std::vector<std::string>>{
+             {},
+             {"missing.txt"},
+             {"../outside.txt"},
+             {".minigit/HEAD"},
+             {"notes.txt", "notes.txt"},
+             {"C:/outside.txt"}})
+    {
+        bool failed = false;
+
+        try
+        {
+            store.saveCommit(selected, "Test message");
+        }
+        catch (const std::exception&)
+        {
+            failed = true;
+        }
+
+        if (!failed || snapshot(root) != before)
+        {
+            throw std::runtime_error(
+                "saveCommit did not safely reject invalid selection");
+        }
+    }
+
+    // Also reject a whitespace-only message.
+    bool blankMessageFailed = false;
+
+    try
+    {
+        store.saveCommit({"notes.txt"}, "   \t");
+    }
+    catch (const std::exception&)
+    {
+        blankMessageFailed = true;
+    }
+
+    if (!blankMessageFailed || snapshot(root) != before)
+    {
+        throw std::runtime_error("Blank message validation failed");
+    }
+
+    std::cout << "saveCommit Test 4 passed\n";
+}
+
+void checkSaveCommitErrors(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+
+    // Create a fresh repository.
+    fs::create_directories(paths.metadataRoot() / "stage");
+    fs::create_directories(paths.metadataRoot() / "commits");
+
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+    writeFixture(paths.stageFile("notes.txt"), "staged data");
+
+    // A failed validation must not change any files.
+    auto expectSaveError = [&]()
+    {
+        const auto before = snapshot(root);
+        bool failed = false;
+
+        try
+        {
+            store.saveCommit({"notes.txt"}, "Test commit");
+        }
+        catch (const std::exception&)
+        {
+            failed = true;
+        }
+
+        if (!failed || snapshot(root) != before)
+        {
+            throw std::runtime_error(
+                "saveCommit error test failed");
+        }
+    };
+
+    // Test 5: Invalid counter.
+    writeFixture(paths.metadataRoot() / "next-id.txt", "abc\n");
+    expectSaveError();
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 6: Counter overflow.
+    const std::string maxId = std::to_string(
+        std::numeric_limits<unsigned long long>::max());
+
+    writeFixture(paths.metadataRoot() / "next-id.txt", maxId + "\n");
+    expectSaveError();
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+    // Test 7: Invalid HEAD.
+    writeFixture(paths.headFile(), "invalid\n");
+    expectSaveError();
+    writeFixture(paths.headFile(), "");
+
+    // Test 8: Commit ID already exists.
+    writeFixture(paths.commitDirectory("1") / "keep.txt", "original");
+    expectSaveError();
+
+    if (readFixture(paths.commitDirectory("1") / "keep.txt") != "original")
+    {
+        throw std::runtime_error("Existing commit was overwritten");
+    }
+
+    std::cout << "saveCommit error tests passed\n";
+}
+
+
+void checkSaveCommitReviewFixes(
+    const fs::path& root, const FileSystem& files)
+{
+    // Test 1: Reject newline-only HEAD.
+    {
+        const fs::path repo = root / "head-test";
+        const RepositoryPaths paths(repo);
+        const CommitStore store(paths, files);
+
+        fs::create_directories(paths.metadataRoot() / "stage");
+        fs::create_directories(paths.metadataRoot() / "commits");
+
+        writeFixture(paths.indexFile(), "notes.txt\n");
+        writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+        writeFixture(paths.stageFile("notes.txt"), "hello");
+
+        for (const std::string badHead : {"\n", "\r\n"})
+        {
+            writeFixture(paths.headFile(), badHead);
+
+            const auto before = snapshot(repo);
+            bool failed = false;
+
+            try
+            {
+                store.saveCommit({"notes.txt"}, "Test commit");
+            }
+            catch (const std::exception&)
+            {
+                failed = true;
+            }
+
+            if (!failed || snapshot(repo) != before)
+            {
+                throw std::runtime_error(
+                    "Newline-only HEAD was not safely rejected");
+            }
+        }
+
+        // A zero-byte HEAD must still be accepted.
+        writeFixture(paths.headFile(), "");
+
+        if (store.saveCommit({"notes.txt"}, "First commit") != "1")
+        {
+            throw std::runtime_error(
+                "Zero-byte HEAD was incorrectly rejected");
+        }
+
+        std::cout << "saveCommit HEAD regression test passed\n";
+    }
+
+    // Test 2: Check paths that differ only in capitalization.
+    {
+        const fs::path repo = root / "case-test";
+        const RepositoryPaths paths(repo);
+        const CommitStore store(paths, files);
+
+        fs::create_directories(paths.metadataRoot() / "stage");
+        fs::create_directories(paths.metadataRoot() / "commits");
+
+        writeFixture(paths.headFile(), "");
+        writeFixture(paths.indexFile(), "NOTES.txt\nnotes.txt\n");
+        writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+
+        writeFixture(paths.stageFile("notes.txt"), "lowercase");
+        writeFixture(paths.stageFile("NOTES.txt"), "uppercase");
+
+        std::error_code error;
+        const bool sameSource = fs::equivalent(
+            paths.stageFile("notes.txt"),
+            paths.stageFile("NOTES.txt"), error);
+
+        if (error)
+        {
+            throw std::runtime_error(
+                "Could not compare staged files");
+        }
+
+        if (sameSource)
+        {
+            // Case-insensitive filesystem:
+            // both names refer to the same file.
+            const auto before = snapshot(repo);
+            bool failed = false;
+
+            try
+            {
+                store.saveCommit(
+                    {"notes.txt", "NOTES.txt"}, "Test aliases");
+            }
+            catch (const std::exception&)
+            {
+                failed = true;
+            }
+
+            if (!failed || snapshot(repo) != before)
+            {
+                throw std::runtime_error(
+                    "Case alias created a partial snapshot");
+            }
+        }
+        else
+        {
+            // Case-sensitive filesystem:
+            // both names are separate valid files.
+            const std::string id = store.saveCommit(
+                {"notes.txt", "NOTES.txt"}, "Two distinct files");
+
+            if (id != "1" ||
+                readFixture(paths.committedFile("1", "notes.txt")) !=
+                    "lowercase" ||
+                readFixture(paths.committedFile("1", "NOTES.txt")) !=
+                    "uppercase")
+            {
+                throw std::runtime_error(
+                    "Distinct case-sensitive files failed");
+            }
+        }
+
+        std::cout << "saveCommit case regression test passed\n";
+    }
+}
+
+void checkUnicodeCommitRecovery(
+    const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+
+    // UTF-8 names: café.txt and CAFÉ.TXT
+    const std::string lower = "caf\xC3\xA9.txt";
+    const std::string upper = "CAF\xC3\x89.TXT";
+
+    // Prepare a fresh repository.
+    fs::create_directories(paths.metadataRoot() / "stage");
+    fs::create_directories(paths.metadataRoot() / "commits");
+
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), lower + "\n");
+    writeFixture(paths.metadataRoot() / "next-id.txt", "1\n");
+    writeFixture(paths.stageFile(lower), "original contents");
+
+    // Save the first commit.
+    if (store.saveCommit({lower}, "First commit") != "1")
+    {
+        throw std::runtime_error("Unicode first commit failed");
+    }
+
+    // Simulate MiniGitManager updating HEAD.
+    writeFixture(paths.headFile(), "1");
+
+    // Stage another file with different capitalization.
+    writeFixture(paths.stageFile(upper), "new contents");
+
+    // Determine whether the parent snapshot treats
+    // the two filenames as the same destination.
+    const bool sameDestination =
+        fs::exists(paths.committedFile("1", upper));
+
+    if (sameDestination)
+    {
+        // Case-insensitive filesystem: this save must fail
+        // without permanently occupying commit ID 2.
+        const auto before = snapshot(root);
+        bool failed = false;
+
+        try
+        {
+            store.saveCommit({upper}, "Alias commit");
+        }
+        catch (const std::exception&)
+        {
+            failed = true;
+        }
+
+        if (!failed ||
+            snapshot(root) != before ||
+            fs::exists(paths.commitDirectory("2")) ||
+            readFixture(paths.metadataRoot() / "next-id.txt") != "2\n")
+        {
+            throw std::runtime_error(
+                "Unicode alias left an incomplete snapshot");
+        }
+
+        // Retry with the original filename and the same ID.
+        writeFixture(paths.stageFile(lower), "corrected contents");
+
+        if (store.saveCommit({lower}, "Retry commit") != "2" ||
+            readFixture(paths.committedFile("2", lower)) !=
+                "corrected contents")
+        {
+            throw std::runtime_error(
+                "Commit ID was not reusable after failure");
+        }
+    }
+    else
+    {
+        // Case-sensitive filesystem: both names are distinct.
+        if (store.saveCommit({upper}, "Distinct files") != "2" ||
+            readFixture(paths.committedFile("2", lower)) !=
+                "original contents" ||
+            readFixture(paths.committedFile("2", upper)) !=
+                "new contents")
+        {
+            throw std::runtime_error(
+                "Case-sensitive Unicode commit failed");
+        }
+    }
+
+    std::cout << "saveCommit Unicode recovery test passed\n";
+}
+
+void checkCounterReplacement(const fs::path& root, const FileSystem& files)
+{
+    const RepositoryPaths paths(root);
+    const CommitStore store(paths, files);
+    const auto counter = paths.metadataRoot() / "next-id.txt";
+    const auto working = root / "notes.txt";
+    const auto staged = paths.stageFile("notes.txt");
+
+    fs::create_directories(staged.parent_path());
+    fs::create_directories(paths.commitDirectory("1").parent_path());
+    writeFixture(counter, "1\n");
+    writeFixture(paths.headFile(), "");
+    writeFixture(paths.indexFile(), "notes.txt\n");
+    fs::create_hard_link(counter, working);
+    fs::create_hard_link(counter, staged);
+
+    if (store.saveCommit({"notes.txt"}, "Save linked file") != "1"
+        || readFixture(counter) != "2\n"
+        || readFixture(working) != "1\n"
+        || readFixture(staged) != "1\n"
+        || readFixture(paths.committedFile("1", "notes.txt")) != "1\n")
+    {
+        throw std::runtime_error("Updating next-id.txt changed the hard-linked file bytes");
+    }
+
+    if (fs::exists(paths.commitDirectory("1") / "next-id.tmp"))
+    {
+        throw std::runtime_error("Counter replacement left temporary files in the snapshot");
+    }
+    std::cout << "saveCommit counter replacement regression test passed\n";
+}
+
 } // namespace
 
 int main()
@@ -446,6 +908,11 @@ int main()
         checkSavedManifest(folder / "saved-manifest", fileSystem);
         checkCommitDetails(folder / "commit-details", fileSystem);
         checkCommitHistory(folder / "commit-history", fileSystem);
+        checkSaveCommit(folder / "save-commit", fileSystem);
+        checkSaveCommitErrors(folder / "save-commit-errors", fileSystem);
+        checkSaveCommitReviewFixes(folder / "review-fixes", fileSystem);
+        checkUnicodeCommitRecovery(folder / "unicode-recovery", fileSystem);
+        checkCounterReplacement(folder / "counter-replacement", fileSystem);
 
         if (!testDir.cleanup(error))
         {
