@@ -28,7 +28,7 @@ public:
     // Only unselect a path; preserve its working file.
     void removePath(const std::string& path) const;
 
-    // Empty the index while keeping the file itself.
+    // Replace the existing index with an empty file, preserving hard links to the previous file.
     void clearIndex() const;
 
 private:

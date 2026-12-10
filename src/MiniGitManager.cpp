@@ -7,6 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 
 namespace minigit
@@ -182,6 +183,77 @@ void MiniGitManager::add(const std::string& argument)
                   << replaceResult.cleanupError << '\n';
     }
     std::cout << "Added " << path << '\n';
+}
+
+void MiniGitManager::commit(const std::string& message)
+{
+    if (message.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
+    {
+        throw std::runtime_error("Commit message cannot be empty");
+    }
+
+    requireDirectory(paths_.metadataRoot());
+    validateRepository();
+
+    const IndexTable index(paths_, fileSystem_);
+    auto selectedPaths = index.readIndex();
+    if (selectedPaths.empty())
+    {
+        throw std::runtime_error("Nothing to commit");
+    }
+
+    std::vector<fs::path> stagedFiles;
+    stagedFiles.reserve(selectedPaths.size());
+    for (const auto& selected : selectedPaths)
+    {
+        if (paths_.safeRelativeFile(selected) != selected)
+        {
+            throw std::runtime_error("Selected path is not normalized: '" + selected + "'");
+        }
+        stagedFiles.push_back(paths_.stageFile(selected));
+    }
+    if (!fileSystem_.checkStage(stagedFiles, selectedPaths))
+    {
+        throw std::runtime_error("A selected staged file is missing or invalid");
+    }
+
+    const CommitStore store(paths_, fileSystem_);
+    std::string commitId;
+    try
+    {
+        commitId = store.saveCommit(selectedPaths, message);
+    }
+    catch (const std::exception& failure)
+    {
+        throw std::runtime_error("Could not save commit: " + std::string(failure.what()));
+    }
+
+    auto headPath = paths_.headFile();
+    if (!fileSystem_.updateHEAD(headPath, commitId))
+    {
+        throw std::runtime_error("Saved commit " + commitId
+                                 + " but could not update HEAD; stage and index were preserved");
+    }
+
+    auto stagePath = paths_.metadataRoot() / "stage";
+    auto indexPath = paths_.indexFile();
+    if (!fileSystem_.clearStage(selectedPaths, stagePath, indexPath))
+    {
+        throw std::runtime_error("HEAD now points to commit " + commitId
+                                 + " but stage cleanup failed and may be incomplete; the index was not cleared");
+    }
+    try
+    {
+        index.clearIndex();
+    }
+    catch (const std::exception& failure)
+    {
+        throw std::runtime_error("HEAD now points to commit " + commitId
+                                 + " and the stage was cleaned, but index cleanup failed: "
+                                 + failure.what());
+    }
+
+    std::cout << "Committed " << commitId << '\n';
 }
 
 void MiniGitManager::log() const
