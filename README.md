@@ -1,47 +1,84 @@
-# CSC350 MiniGit Week 1: C++, Git, and GitHub
+# MiniGit · CSC350
 
-A beginner-friendly C++17 classroom repository for learning filesystem paths, CMake, local testing, GitHub Issues, pull requests, code review, and CI. Start with [`docs/tutorial.md`](docs/tutorial.md), then choose a small task from [`TODO.md`](TODO.md).
+MiniGit is a C++17 command-line tool for saving local file snapshots.
+Run it from the folder you want to track. Each repository keeps its own
+history in `.minigit/`, separate from Git's `.git/` directory.
 
-## Windows setup
+## Build and test
 
-Install Visual Studio 2022 with **Desktop development with C++** and the CMake tools. Clone with GitHub Desktop, then open the project folder in Visual Studio. Use the CMake configure/build buttons or a Developer PowerShell from the repository root:
+Install CMake 3.20 or newer and a C++17 compiler. Open PowerShell in the
+folder containing `CMakeLists.txt`. Choose one setup below and keep the
+same PowerShell window open for the example.
+
+### Windows with MinGW
+
+Use MinGW-w64 with GCC and `mingw32-make`. For an MSYS2 installation,
+put the matching compiler and runtime first on the current session's
+PATH. Adjust the first line if you installed MSYS2 elsewhere.
 
 ```powershell
-cmake -S . -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+$env:Path = "C:\msys64\mingw64\bin;$env:Path"
+cmake -S . -B cmake-build-readme -G "MinGW Makefiles"
+cmake --build cmake-build-readme --parallel 4
+ctest --test-dir cmake-build-readme --output-on-failure
+$mini = (Resolve-Path .\cmake-build-readme\minigit.exe).Path
 ```
 
-## Classroom workflow
+### Windows with Visual Studio 2022
 
-1. Read the task in `TODO.md` and create or open its GitHub Issue.
-2. Create a branch for that one Issue.
-3. Implement the smallest useful change and its test.
-4. Configure, build, and run CTest locally.
-5. Push the branch and open a PR; explain the change and test evidence.
-6. Review a classmate's PR and respond to feedback.
-7. Merge only after the required review and CI checks pass.
+Install **Desktop development with C++** and the CMake tools.
 
-See [`docs/tutorial.md`](docs/tutorial.md) for the end-to-end walkthrough. Supporting material is in `docs/`, and starter Issue descriptions are in `issue-drafts/`.
-
-## HW12 interfaces and storage
-
-The remaining class headers describe the proposed command and storage interfaces.
-See [`docs/storage-format.md`](docs/storage-format.md) for the disk layout, init
-validation rules, and M2 call chain. These headers declare future operations;
-the later commands are not implemented yet. M2 now supports `minigit init`.
-With testing enabled, the build compiles each new header independently as well
-as building the existing CTest programs.
-
-After building, run the executable from the project folder you want to initialize.
-For macOS/Linux, use the absolute path to `build/minigit`; for a Windows Release
-build, use the absolute path to `build/Release/minigit.exe`.
-
-```sh
-/absolute/path/to/minigit-github-basics/build/minigit init
+```powershell
+cmake -S . -B cmake-build-vs -G "Visual Studio 17 2022"
+cmake --build cmake-build-vs --config Release
+ctest --test-dir cmake-build-vs -C Release --output-on-failure
+$mini = (Resolve-Path .\cmake-build-vs\Release\minigit.exe).Path
 ```
 
-The first run creates the documented `.minigit` layout. A second run reports
-that the repository is already initialized and preserves its contents. Damaged
-metadata, missing commands, unknown commands, and extra arguments print
-`Error: ...` to standard error and return exit code `1`. Success returns `0`.
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `minigit init` | Creates a repository in the current folder. Running it again preserves a valid repository. |
+| `minigit add <file>` | Stages a copy of one file using its relative path. Run it again after editing to update the staged copy. |
+| `minigit commit -m "<message>"` | Saves a snapshot using the staged changes and clears the selection. Requires a staged file and a nonblank message. |
+| `minigit log` | Shows commits newest first, including each ID, parent, time and message. An empty history prints `No commits yet`. |
+
+## Try it in a temporary folder
+
+PowerShell uses `& $mini` to run the executable by its full path.
+This example creates a fresh folder so the demo files stay outside the source tree.
+
+```powershell
+$demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+Push-Location $demo.FullName
+try {
+    & $mini init
+    Set-Content notes.txt "First version"
+    & $mini add notes.txt
+    & $mini commit -m "Save notes"
+    Add-Content notes.txt "Second line"
+    & $mini add notes.txt
+    & $mini commit -m "Expand notes"
+    & $mini log
+} finally {
+    Pop-Location
+}
+```
+
+The log should show commit 2 (`Expand notes`) before commit 1 (`Save notes`).
+The example returns to the source folder. Use `$demo.FullName` to find the saved files.
+
+Successful commands exit with code 0. Invalid input, such as adding a missing
+file, prints a message starting with `Error:` to standard error and exits
+with code 1. Check `$LASTEXITCODE` immediately after a command in PowerShell.
+
+## Storage and project resources
+
+Inside `.minigit/`, `stage/` holds file copies and `index.txt` lists selected
+paths. The `commits/` folder stores snapshots. `HEAD` identifies the latest
+commit and `next-id.txt` holds the next available ID.
+
+- [Storage format](docs/storage-format.md)
+- [Classroom Git and GitHub workflow](docs/tutorial.md)
+- [Starter issue drafts](issue-drafts/)
