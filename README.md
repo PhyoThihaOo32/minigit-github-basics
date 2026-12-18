@@ -6,9 +6,21 @@ history in `.minigit/`, separate from Git's `.git/` directory.
 
 ## Build and test
 
-Install CMake 3.20 or newer and a C++17 compiler. Open PowerShell in the
-folder containing `CMakeLists.txt`. Choose one setup below and keep the
-same PowerShell window open for the example.
+Install CMake 3.20 or newer and a C++17 compiler. Start in the folder
+containing `CMakeLists.txt`. Use Terminal on macOS or Linux and PowerShell
+on Windows. Keep the same shell open for the example below.
+
+### macOS and Linux
+
+Use the Xcode Command Line Tools on macOS or GCC or Clang with Make on
+Linux. Save the executable's absolute path so you can run it from another folder.
+
+```sh
+cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+mini="$PWD/build/minigit"
+```
 
 ### Windows with MinGW
 
@@ -46,6 +58,30 @@ $mini = (Resolve-Path .\cmake-build-vs\Release\minigit.exe).Path
 
 ## Try it in a temporary folder
 
+### macOS and Linux
+
+Run this in the shell where you set `mini`. The parentheses keep the
+directory change local to the example.
+
+```sh
+(
+    set -e
+    demo=$(mktemp -d)
+    echo "Demo folder: $demo"
+    cd "$demo"
+    "$mini" init
+    echo "First version" > notes.txt
+    "$mini" add notes.txt
+    "$mini" commit -m "Save notes"
+    echo "Second line" >> notes.txt
+    "$mini" add notes.txt
+    "$mini" commit -m "Expand notes"
+    "$mini" log
+)
+```
+
+### Windows
+
 PowerShell uses `& $mini` to run the executable by its full path.
 This example creates a fresh folder so the demo files stay outside the source tree.
 
@@ -66,8 +102,11 @@ try {
 }
 ```
 
-The log should show commit 2 (`Expand notes`) before commit 1 (`Save notes`).
 The example returns to the source folder. Use `$demo.FullName` to find the saved files.
+
+### Expected results
+
+On all platforms, the log should show commit 2 (`Expand notes`) before commit 1 (`Save notes`).
 
 Successful commands exit with code 0. Invalid input, such as adding a missing
 file, prints a message starting with `Error:` to standard error and exits
